@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 import plotly.express as px
+import plotly.graph_objects as go
 import streamlit as st
 
 from spectraflow.io import (
@@ -14,6 +13,12 @@ from spectraflow.io import (
     read_pixel_spectrum,
 )
 from spectraflow.visualization import normalize_for_display, make_pseudo_rgb
+from spectraflow.calibration import (
+    calibration_summary,
+    check_calibration_compatibility,
+    calibrate_cube_band,
+    calibrate_pixel_spectrum,
+)
 
 
 st.set_page_config(
@@ -25,158 +30,379 @@ st.set_page_config(
 
 @st.cache_resource(show_spinner=False)
 def load_cube_cached(hdr_path: str):
+    """
+    Cached cube loader.
+
+    Streamlit reruns the app whenever a slider changes.
+    This prevents reopening the same cube again and again.
+    """
     return open_hsi(hdr_path)
 
 
+def make_calibrated_pseudo_rgb(
+    sample_cube,
+    white_cube,
+    dark_cube,
+    rgb_bands: tuple[int, int, int],
+    clip_output: bool = True,
+) -> np.ndarray:
+    """
+    Creates pseudo-RGB from calibrated bands.
+
+    It calibrates only the selected three bands, not the full cube.
+    """
+    r_idx, g_idx, b_idx = rgb_bands
+
+    r = calibrate_cube_band(
+        sample_cube, white_cube, dark_cube, r_idx, clip_output=clip_output
+    )
+    g = calibrate_cube_band(
+        sample_cube, white_cube, dark_cube, g_idx, clip_output=clip_output
+    )
+    b = calibrate_cube_band(
+        sample_cube, white_cube, dark_cube, b_idx, clip_output=clip_output
+    )
+
+    r = normalize_for_display(r)
+    g = normalize_for_display(g)
+    b = normalize_for_display(b)
+
+    rgb = np.dstack([r, g, b])
+    return rgb.astype(np.float32)
+
+
 st.title("🌈 SpectraFlow AI")
-st.subheader("Phase 1: Hyperspectral Cube Viewer")
+st.subheader("Phase 1.5: HSI Viewer + Calibration Studio")
 
 st.markdown(
     """
-    This is the first safe version of SpectraFlow AI.
+    This version supports two modes:
 
-    It does **not** load the full cube unnecessarily.  
-    It opens the ENVI header, reads selected bands, creates pseudo-RGB previews,
-    and plots single-pixel spectra.
+    **Already calibrated cube** — use this for reflectance/exported data.  
+    **Raw cube with white/dark references** — use this for raw Specim-style data.
     """
 )
 
-hdr_path = st.text_input(
-    "Enter full path to your ENVI .hdr file",
-    placeholder="/Users/satyam/Desktop/sample_cube/capture/frame.hdr",
+st.divider()
+
+# ---------------------------------------------------------------------
+# 1. DATA LOADING MODE
+# ---------------------------------------------------------------------
+
+st.header("1. Load HSI Data")
+
+data_mode = st.radio(
+    "Choose data mode",
+    options=[
+        "Already calibrated cube",
+        "Raw cube with white/dark references",
+    ],
+    horizontal=True,
 )
 
-if hdr_path:
+sample_hdr_path = st.text_input(
+    "Sample / main cube .hdr path",
+    placeholder="/Users/satyamkakkar/.../capture/sample.hdr",
+)
+
+white_hdr_path = None
+dark_hdr_path = None
+
+if data_mode == "Raw cube with white/dark references":
+    col_w, col_d = st.columns(2)
+
+    with col_w:
+        white_hdr_path = st.text_input(
+            "White reference .hdr path",
+            placeholder="/Users/satyamkakkar/.../capture/WHITEREF_xxx.hdr",
+        )
+
+    with col_d:
+        dark_hdr_path = st.text_input(
+            "Dark reference .hdr path",
+            placeholder="/Users/satyamkakkar/.../capture/DARKREF_xxx.hdr",
+        )
+
+clip_output = st.checkbox(
+    "Clip calibrated reflectance to 0–1",
+    value=True,
+    help="Usually keep this on for normal reflectance visualization.",
+)
+
+if not sample_hdr_path:
+    st.info("Enter a sample `.hdr` path to begin.")
+    st.stop()
+
+try:
+    sample_cube = load_cube_cached(sample_hdr_path)
+except Exception as error:
+    st.error("Could not open sample cube.")
+    st.exception(error)
+    st.stop()
+
+white_cube = None
+dark_cube = None
+is_raw_mode = data_mode == "Raw cube with white/dark references"
+
+if is_raw_mode:
+    if not white_hdr_path or not dark_hdr_path:
+        st.warning("Raw mode requires both white reference and dark reference `.hdr` paths.")
+        st.stop()
+
     try:
-        cube = load_cube_cached(hdr_path)
-        summary = cube_summary(cube)
+        white_cube = load_cube_cached(white_hdr_path)
+        dark_cube = load_cube_cached(dark_hdr_path)
 
-        rows, cols, bands = cube.shape
-
-        st.success("Cube opened successfully.")
-
-        st.header("1. Cube Metadata")
-
-        col1, col2, col3, col4 = st.columns(4)
-        col1.metric("Rows", rows)
-        col2.metric("Columns", cols)
-        col3.metric("Bands", bands)
-        col4.metric(
-            "Estimated float32 size",
-            f"{summary['estimated_float32_full_cube_mb']:.1f} MB",
-        )
-
-        with st.expander("Show full metadata summary"):
-            st.json(summary)
-
-        st.header("2. Band Viewer")
-
-        selected_band = st.slider(
-            "Select band index",
-            min_value=0,
-            max_value=bands - 1,
-            value=bands // 2,
-            step=1,
-        )
-
-        band = read_band(cube, selected_band)
-        band_norm = normalize_for_display(band)
-
-        if cube.wavelengths is not None:
-            wavelength_text = f" | Wavelength: {cube.wavelengths[selected_band]:.2f} nm"
-        else:
-            wavelength_text = ""
-
-        st.image(
-            band_norm,
-            caption=f"Band {selected_band}{wavelength_text}",
-            use_container_width=True,
-        )
-
-        st.header("3. Pseudo-RGB Preview")
-
-        default_r, default_g, default_b = choose_default_rgb_bands(cube)
-
-        rgb_col1, rgb_col2, rgb_col3 = st.columns(3)
-
-        with rgb_col1:
-            r_band = st.number_input(
-                "R band",
-                min_value=0,
-                max_value=bands - 1,
-                value=int(default_r),
-                step=1,
-            )
-
-        with rgb_col2:
-            g_band = st.number_input(
-                "G band",
-                min_value=0,
-                max_value=bands - 1,
-                value=int(default_g),
-                step=1,
-            )
-
-        with rgb_col3:
-            b_band = st.number_input(
-                "B band",
-                min_value=0,
-                max_value=bands - 1,
-                value=int(default_b),
-                step=1,
-            )
-
-        rgb = make_pseudo_rgb(cube, (int(r_band), int(g_band), int(b_band)))
-
-        st.image(
-            rgb,
-            caption=f"Pseudo-RGB using bands R={r_band}, G={g_band}, B={b_band}",
-            use_container_width=True,
-        )
-
-        st.header("4. Pixel Spectrum")
-
-        pixel_col1, pixel_col2 = st.columns(2)
-
-        with pixel_col1:
-            row = st.slider(
-                "Pixel row",
-                min_value=0,
-                max_value=rows - 1,
-                value=rows // 2,
-                step=1,
-            )
-
-        with pixel_col2:
-            col = st.slider(
-                "Pixel column",
-                min_value=0,
-                max_value=cols - 1,
-                value=cols // 2,
-                step=1,
-            )
-
-        spectrum = read_pixel_spectrum(cube, row, col)
-
-        if cube.wavelengths is not None and len(cube.wavelengths) == len(spectrum):
-            x_values = cube.wavelengths
-            x_label = "Wavelength (nm)"
-        else:
-            x_values = np.arange(len(spectrum))
-            x_label = "Band index"
-
-        fig = px.line(
-            x=x_values,
-            y=spectrum,
-            labels={"x": x_label, "y": "Intensity"},
-            title=f"Pixel spectrum at row={row}, col={col}",
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
+        check_calibration_compatibility(sample_cube, white_cube, dark_cube)
 
     except Exception as error:
-        st.error("Something went wrong while opening or displaying the cube.")
+        st.error("Calibration inputs could not be opened or are incompatible.")
         st.exception(error)
+        st.stop()
+
+st.success("Cube loaded successfully.")
+
+# ---------------------------------------------------------------------
+# 2. METADATA
+# ---------------------------------------------------------------------
+
+st.header("2. Cube Metadata")
+
+summary = cube_summary(sample_cube)
+rows, cols, bands = sample_cube.shape
+
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Rows", rows)
+m2.metric("Columns", cols)
+m3.metric("Bands", bands)
+m4.metric(
+    "Estimated float32 size",
+    f"{summary['estimated_float32_full_cube_mb']:.1f} MB",
+)
+
+with st.expander("Show sample cube metadata summary"):
+    st.json(summary)
+
+if is_raw_mode:
+    st.subheader("Calibration compatibility")
+
+    cal_summary = calibration_summary(sample_cube, white_cube, dark_cube)
+
+    c1, c2, c3 = st.columns(3)
+    c1.write(f"Sample shape: `{cal_summary['sample_shape']}`")
+    c2.write(f"White shape: `{cal_summary['white_shape']}`")
+    c3.write(f"Dark shape: `{cal_summary['dark_shape']}`")
+
+    if cal_summary["same_band_count"] and cal_summary["same_columns"]:
+        st.success("Calibration inputs look compatible.")
+    else:
+        st.error("Calibration inputs may not be compatible.")
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 3. BAND VIEWER
+# ---------------------------------------------------------------------
+
+st.header("3. Band Viewer")
+
+selected_band = st.slider(
+    "Select band index",
+    min_value=0,
+    max_value=bands - 1,
+    value=bands // 2,
+    step=1,
+)
+
+if sample_cube.wavelengths is not None:
+    wavelength_text = f" | Wavelength: {sample_cube.wavelengths[selected_band]:.2f} nm"
+else:
+    wavelength_text = ""
+
+raw_band = read_band(sample_cube, selected_band)
+raw_band_display = normalize_for_display(raw_band)
+
+if is_raw_mode:
+    calibrated_band = calibrate_cube_band(
+        sample_cube=sample_cube,
+        white_cube=white_cube,
+        dark_cube=dark_cube,
+        band_index=selected_band,
+        clip_output=clip_output,
+    )
+    calibrated_band_display = normalize_for_display(calibrated_band)
+
+    col_raw, col_cal = st.columns(2)
+
+    with col_raw:
+        st.image(
+            raw_band_display,
+            caption=f"Raw band {selected_band}{wavelength_text}",
+            use_container_width=True,
+        )
+
+    with col_cal:
+        st.image(
+            calibrated_band_display,
+            caption=f"Calibrated band {selected_band}{wavelength_text}",
+            use_container_width=True,
+        )
 
 else:
-    st.info("Enter a local `.hdr` file path to begin.")
+    st.image(
+        raw_band_display,
+        caption=f"Band {selected_band}{wavelength_text}",
+        use_container_width=True,
+    )
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 4. PSEUDO-RGB
+# ---------------------------------------------------------------------
+
+st.header("4. Pseudo-RGB Preview")
+
+default_r, default_g, default_b = choose_default_rgb_bands(sample_cube)
+
+rgb_col1, rgb_col2, rgb_col3 = st.columns(3)
+
+with rgb_col1:
+    r_band = st.number_input(
+        "R band",
+        min_value=0,
+        max_value=bands - 1,
+        value=int(default_r),
+        step=1,
+    )
+
+with rgb_col2:
+    g_band = st.number_input(
+        "G band",
+        min_value=0,
+        max_value=bands - 1,
+        value=int(default_g),
+        step=1,
+    )
+
+with rgb_col3:
+    b_band = st.number_input(
+        "B band",
+        min_value=0,
+        max_value=bands - 1,
+        value=int(default_b),
+        step=1,
+    )
+
+if is_raw_mode:
+    rgb = make_calibrated_pseudo_rgb(
+        sample_cube=sample_cube,
+        white_cube=white_cube,
+        dark_cube=dark_cube,
+        rgb_bands=(int(r_band), int(g_band), int(b_band)),
+        clip_output=clip_output,
+    )
+    rgb_caption = (
+        f"Calibrated pseudo-RGB using bands R={r_band}, G={g_band}, B={b_band}"
+    )
+else:
+    rgb = make_pseudo_rgb(sample_cube, (int(r_band), int(g_band), int(b_band)))
+    rgb_caption = f"Pseudo-RGB using bands R={r_band}, G={g_band}, B={b_band}"
+
+st.image(
+    rgb,
+    caption=rgb_caption,
+    use_container_width=True,
+)
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 5. PIXEL SPECTRUM
+# ---------------------------------------------------------------------
+
+st.header("5. Pixel Spectrum")
+
+pixel_col1, pixel_col2 = st.columns(2)
+
+with pixel_col1:
+    row = st.slider(
+        "Pixel row",
+        min_value=0,
+        max_value=rows - 1,
+        value=rows // 2,
+        step=1,
+    )
+
+with pixel_col2:
+    col = st.slider(
+        "Pixel column",
+        min_value=0,
+        max_value=cols - 1,
+        value=cols // 2,
+        step=1,
+    )
+
+raw_spectrum = read_pixel_spectrum(sample_cube, row, col)
+
+if sample_cube.wavelengths is not None and len(sample_cube.wavelengths) == len(raw_spectrum):
+    x_values = sample_cube.wavelengths
+    x_label = "Wavelength (nm)"
+else:
+    x_values = np.arange(len(raw_spectrum))
+    x_label = "Band index"
+
+if is_raw_mode:
+    compute_calibrated_spectrum = st.checkbox(
+        "Compute calibrated spectrum for this pixel",
+        value=False,
+        help="This reads/calibrates one band at a time. It may take a few seconds.",
+    )
+
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=x_values,
+            y=raw_spectrum,
+            mode="lines",
+            name="Raw intensity",
+        )
+    )
+
+    if compute_calibrated_spectrum:
+        calibrated_spectrum = calibrate_pixel_spectrum(
+            sample_cube=sample_cube,
+            white_cube=white_cube,
+            dark_cube=dark_cube,
+            row=row,
+            col=col,
+            clip_output=clip_output,
+        )
+
+        fig.add_trace(
+            go.Scatter(
+                x=x_values,
+                y=calibrated_spectrum,
+                mode="lines",
+                name="Calibrated reflectance",
+            )
+        )
+
+    fig.update_layout(
+        title=f"Pixel spectrum at row={row}, col={col}",
+        xaxis_title=x_label,
+        yaxis_title="Value",
+        height=450,
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
+
+else:
+    fig = px.line(
+        x=x_values,
+        y=raw_spectrum,
+        labels={"x": x_label, "y": "Intensity / reflectance"},
+        title=f"Pixel spectrum at row={row}, col={col}",
+    )
+
+    st.plotly_chart(fig, use_container_width=True)
