@@ -1,0 +1,15 @@
+numpy
+pandas
+spectral
+matplotlib
+scikit-image
+opencv-python
+scipy
+scikit-learn
+streamlit
+plotly
+psutil
+pillow
+joblib
+tqdm
+pyyaml
