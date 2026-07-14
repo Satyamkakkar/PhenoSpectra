@@ -20,6 +20,21 @@ from spectraflow.calibration import (
     calibrate_pixel_spectrum,
 )
 
+from spectraflow.segmentation import (
+    segment_manual_threshold,
+    segment_otsu,
+    clean_mask,
+    keep_largest_component,
+    exclude_border_columns,
+    make_mask_overlay,
+    mask_summary,
+)
+
+from spectraflow.features import (
+    extract_masked_mean_spectrum,
+    extract_calibrated_masked_mean_spectrum,
+    spectrum_to_dataframe,
+)
 
 st.set_page_config(
     page_title="SpectraFlow AI",
@@ -258,10 +273,219 @@ else:
 st.divider()
 
 # ---------------------------------------------------------------------
-# 4. PSEUDO-RGB
+# 4. SEGMENTATION STUDIO
 # ---------------------------------------------------------------------
 
-st.header("4. Pseudo-RGB Preview")
+st.header("4. Segmentation Studio")
+
+st.markdown(
+    """
+    This section creates an object mask from the selected band.
+
+    In raw mode, segmentation uses the **calibrated selected band**.  
+    In already-calibrated mode, segmentation uses the selected band directly.
+    """
+)
+
+if is_raw_mode:
+    segmentation_band = calibrated_band
+    segmentation_band_display = calibrated_band_display
+    segmentation_caption = f"Calibrated segmentation band {selected_band}{wavelength_text}"
+else:
+    segmentation_band = raw_band
+    segmentation_band_display = raw_band_display
+    segmentation_caption = f"Segmentation band {selected_band}{wavelength_text}"
+
+seg_col1, seg_col2, seg_col3 = st.columns(3)
+
+with seg_col1:
+    segmentation_method = st.selectbox(
+        "Segmentation method",
+        options=["Otsu", "Manual threshold"],
+    )
+
+with seg_col2:
+    invert_mask = st.checkbox(
+        "Invert mask",
+        value=False,
+        help="Use this if background is selected instead of object.",
+    )
+
+with seg_col3:
+    min_size = st.number_input(
+        "Minimum object size",
+        min_value=0,
+        max_value=100000,
+        value=500,
+        step=100,
+    )
+
+manual_threshold = 0.5
+
+if segmentation_method == "Manual threshold":
+    manual_threshold = st.slider(
+        "Manual threshold",
+        min_value=0.0,
+        max_value=1.0,
+        value=0.5,
+        step=0.01,
+    )
+
+border_col1, border_col2, border_col3 = st.columns(3)
+
+with border_col1:
+    left_border_cols = st.number_input(
+        "Exclude left border columns",
+        min_value=0,
+        max_value=cols // 2,
+        value=80,
+        step=10,
+    )
+
+with border_col2:
+    right_border_cols = st.number_input(
+        "Exclude right border columns",
+        min_value=0,
+        max_value=cols // 2,
+        value=140,
+        step=10,
+    )
+
+with border_col3:
+    fill_holes = st.checkbox("Fill holes", value=True)
+
+keep_largest = st.checkbox(
+    "Keep largest object only",
+    value=True,
+    help="Usually useful when one main tuber/seed/sample is present.",
+)
+
+if segmentation_method == "Otsu":
+    raw_mask, threshold_used = segment_otsu(
+        segmentation_band_display,
+        invert=invert_mask,
+    )
+else:
+    raw_mask = segment_manual_threshold(
+        segmentation_band_display,
+        threshold=manual_threshold,
+        invert=invert_mask,
+    )
+    threshold_used = manual_threshold
+
+mask = exclude_border_columns(
+    raw_mask,
+    left_cols=int(left_border_cols),
+    right_cols=int(right_border_cols),
+)
+
+mask = clean_mask(
+    mask,
+    remove_small=True,
+    min_size=int(min_size),
+    fill_holes=fill_holes,
+)
+
+if keep_largest:
+    mask = keep_largest_component(mask)
+
+overlay = make_mask_overlay(segmentation_band_display, mask)
+summary = mask_summary(mask)
+
+st.write(f"Threshold used: `{threshold_used:.4f}`")
+
+metric1, metric2, metric3 = st.columns(3)
+metric1.metric("Total pixels", summary["total_pixels"])
+metric2.metric("Masked pixels", summary["masked_pixels"])
+metric3.metric("Mask %", f"{summary['mask_percentage']:.2f}%")
+
+view_col1, view_col2, view_col3 = st.columns(3)
+
+with view_col1:
+    st.image(
+        segmentation_band_display,
+        caption=segmentation_caption,
+        use_container_width=True,
+    )
+
+with view_col2:
+    st.image(
+        mask.astype(float),
+        caption="Clean mask",
+        use_container_width=True,
+    )
+
+with view_col3:
+    st.image(
+        overlay,
+        caption="Mask overlay",
+        use_container_width=True,
+    )
+
+st.subheader("Masked Mean Spectrum")
+
+extract_mean = st.checkbox(
+    "Extract masked mean spectrum",
+    value=False,
+    help="This reads one band at a time. It may take a few seconds.",
+)
+
+if extract_mean:
+    try:
+        with st.spinner("Extracting masked mean spectrum..."):
+            if is_raw_mode:
+                mean_spectrum = extract_calibrated_masked_mean_spectrum(
+                    sample_cube=sample_cube,
+                    white_cube=white_cube,
+                    dark_cube=dark_cube,
+                    mask=mask,
+                    clip_output=clip_output,
+                )
+            else:
+                mean_spectrum = extract_masked_mean_spectrum(
+                    cube=sample_cube,
+                    mask=mask,
+                )
+
+            spectrum_df = spectrum_to_dataframe(
+                cube=sample_cube,
+                mean_spectrum=mean_spectrum,
+            )
+
+        if "wavelength_nm" in spectrum_df.columns:
+            x_values_mean = spectrum_df["wavelength_nm"]
+            x_label_mean = "Wavelength (nm)"
+        else:
+            x_values_mean = spectrum_df["band_index"]
+            x_label_mean = "Band index"
+
+        fig_mean = px.line(
+            spectrum_df,
+            x=x_values_mean,
+            y="mean_intensity",
+            labels={
+                "x": x_label_mean,
+                "mean_intensity": "Mean intensity / reflectance",
+            },
+            title="Masked mean spectrum",
+        )
+
+        st.plotly_chart(fig_mean, use_container_width=True)
+
+        with st.expander("Show masked mean spectrum table"):
+            st.dataframe(spectrum_df, use_container_width=True)
+
+    except Exception as error:
+        st.error("Could not extract masked mean spectrum.")
+        st.exception(error)
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 5. PSEUDO-RGB
+# ---------------------------------------------------------------------
+
+st.header("5. Pseudo-RGB Preview")
 
 default_r, default_g, default_b = choose_default_rgb_bands(sample_cube)
 
@@ -318,10 +542,10 @@ st.image(
 st.divider()
 
 # ---------------------------------------------------------------------
-# 5. PIXEL SPECTRUM
+# 6. PIXEL SPECTRUM
 # ---------------------------------------------------------------------
 
-st.header("5. Pixel Spectrum")
+st.header("6. Pixel Spectrum")
 
 pixel_col1, pixel_col2 = st.columns(2)
 
