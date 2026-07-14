@@ -36,6 +36,8 @@ from spectraflow.features import (
     spectrum_to_dataframe,
 )
 
+from spectraflow.preprocessing import preprocess_spectrum_dataframe
+
 st.set_page_config(
     page_title="SpectraFlow AI",
     page_icon="🌈",
@@ -453,27 +455,140 @@ if extract_mean:
             )
 
         if "wavelength_nm" in spectrum_df.columns:
-            x_values_mean = spectrum_df["wavelength_nm"]
+            x_col_mean = "wavelength_nm"
             x_label_mean = "Wavelength (nm)"
         else:
-            x_values_mean = spectrum_df["band_index"]
+            x_col_mean = "band_index"
             x_label_mean = "Band index"
 
         fig_mean = px.line(
             spectrum_df,
-            x=x_values_mean,
+            x=x_col_mean,
             y="mean_intensity",
             labels={
-                "x": x_label_mean,
-                "mean_intensity": "Mean intensity / reflectance",
+            x_col_mean: x_label_mean,
+            "mean_intensity": "Mean intensity / reflectance",
             },
             title="Masked mean spectrum",
-        )
+    )
 
         st.plotly_chart(fig_mean, use_container_width=True)
 
         with st.expander("Show masked mean spectrum table"):
             st.dataframe(spectrum_df, use_container_width=True)
+
+        st.divider()
+
+        # -------------------------------------------------------------
+        # PREPROCESSING STUDIO
+        # -------------------------------------------------------------
+
+        st.subheader("Preprocessing Studio")
+
+        st.markdown(
+            """
+            Select one or more preprocessing methods to compare on the masked mean spectrum.
+            """
+        )
+
+        method_options = {
+            "Raw": "raw",
+            "Savitzky-Golay smoothing": "savgol",
+            "SNV": "snv",
+            "MSC": "msc",
+            "First derivative": "first_derivative",
+            "Second derivative": "second_derivative",
+            "Min-max normalization": "minmax",
+            "Area normalization": "area",
+        }
+
+        selected_method_labels = st.multiselect(
+            "Choose preprocessing methods",
+            options=list(method_options.keys()),
+            default=["Raw", "Savitzky-Golay smoothing", "SNV", "MSC"],
+        )
+
+        pre_col1, pre_col2 = st.columns(2)
+
+        with pre_col1:
+            savgol_window = st.slider(
+                "Savitzky-Golay window length",
+                min_value=5,
+                max_value=51,
+                value=11,
+                step=2,
+                help="Must be odd. Larger values create smoother spectra.",
+            )
+
+        with pre_col2:
+            savgol_polyorder = st.slider(
+                "Savitzky-Golay polynomial order",
+                min_value=1,
+                max_value=5,
+                value=2,
+                step=1,
+                help="Polynomial order must be smaller than window length.",
+            )
+
+        selected_methods = [
+            method_options[label] for label in selected_method_labels
+        ]
+
+        if len(selected_methods) == 0:
+            st.warning("Select at least one preprocessing method.")
+        else:
+            try:
+                processed_df = preprocess_spectrum_dataframe(
+                    df=spectrum_df,
+                    intensity_column="mean_intensity",
+                    methods=selected_methods,
+                    window_length=int(savgol_window),
+                    polyorder=int(savgol_polyorder),
+                )
+
+                if "wavelength_nm" in processed_df.columns:
+                    x_col_pre = "wavelength_nm"
+                    x_label_pre = "Wavelength (nm)"
+                else:
+                    x_col_pre = "band_index"
+                    x_label_pre = "Band index"
+
+                fig_pre = go.Figure()
+
+                for label in selected_method_labels:
+                    method_key = method_options[label]
+
+                    if method_key in processed_df.columns:
+                        fig_pre.add_trace(
+                            go.Scatter(
+                                x=processed_df[x_col_pre],
+                                y=processed_df[method_key],
+                                mode="lines",
+                                name=label,
+                            )
+                        )
+
+                fig_pre.update_layout(
+                    title="Preprocessed spectrum comparison",
+                    xaxis_title=x_label_pre,
+                    yaxis_title="Preprocessed value",
+                    height=500,
+                )
+
+                st.plotly_chart(fig_pre, use_container_width=True)
+
+                with st.expander("Show preprocessed spectrum table"):
+                    st.dataframe(processed_df, use_container_width=True)
+
+                if "MSC" in selected_method_labels:
+                    st.info(
+                        "MSC is included for preview, but it becomes more meaningful in batch mode "
+                        "when the reference spectrum is calculated from multiple samples."
+                    )
+
+            except Exception as error:
+                st.error("Could not apply preprocessing.")
+                st.exception(error)
 
     except Exception as error:
         st.error("Could not extract masked mean spectrum.")
