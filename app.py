@@ -4,6 +4,8 @@ import numpy as np
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from pathlib import Path
+from datetime import datetime
 
 from spectraflow.io import (
     open_hsi,
@@ -37,6 +39,8 @@ from spectraflow.features import (
 )
 
 from spectraflow.preprocessing import preprocess_spectrum_dataframe
+
+from spectraflow.batch import run_batch_dataset_builder
 
 st.set_page_config(
     page_title="SpectraFlow AI",
@@ -745,3 +749,215 @@ else:
     )
 
     st.plotly_chart(fig, use_container_width=True)
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 7. BATCH DATASET BUILDER
+# ---------------------------------------------------------------------
+
+st.header("7. Batch Dataset Builder")
+
+st.markdown(
+    """
+    This section processes multiple HSI samples from a folder using the same
+    calibration, segmentation, and preprocessing logic.
+
+    Start small with 5–10 samples, then increase gradually.
+    """
+)
+
+batch_root = st.text_input(
+    "Root folder containing sample `.hdr` files",
+    placeholder="/Users/satyamkakkar/.../potato_raw/FX10/Russets/raw",
+)
+
+batch_col1, batch_col2, batch_col3 = st.columns(3)
+
+with batch_col1:
+    batch_mode_label = st.selectbox(
+        "Batch data mode",
+        options=["calibrated", "raw"],
+        index=1 if is_raw_mode else 0,
+        help="Use raw if each sample folder contains white/dark references.",
+    )
+
+with batch_col2:
+    max_samples = st.number_input(
+        "Max samples to process",
+        min_value=1,
+        max_value=100,
+        value=10,
+        step=1,
+    )
+
+with batch_col3:
+    batch_segmentation_band = st.number_input(
+        "Segmentation band",
+        min_value=0,
+        max_value=bands - 1,
+        value=int(selected_band),
+        step=1,
+    )
+
+batch_seg_col1, batch_seg_col2, batch_seg_col3 = st.columns(3)
+
+with batch_seg_col1:
+    batch_method_label = st.selectbox(
+        "Batch segmentation method",
+        options=["otsu", "manual"],
+        index=0,
+    )
+
+with batch_seg_col2:
+    batch_manual_threshold = st.slider(
+        "Batch manual threshold",
+        min_value=0.0,
+        max_value=1.0,
+        value=float(manual_threshold) if "manual_threshold" in locals() else 0.5,
+        step=0.01,
+    )
+
+with batch_seg_col3:
+    batch_invert = st.checkbox(
+        "Batch invert mask",
+        value=bool(invert_mask) if "invert_mask" in locals() else False,
+    )
+
+batch_border_col1, batch_border_col2, batch_border_col3 = st.columns(3)
+
+with batch_border_col1:
+    batch_left_border = st.number_input(
+        "Batch exclude left border",
+        min_value=0,
+        max_value=cols // 2,
+        value=int(left_border_cols) if "left_border_cols" in locals() else 80,
+        step=10,
+    )
+
+with batch_border_col2:
+    batch_right_border = st.number_input(
+        "Batch exclude right border",
+        min_value=0,
+        max_value=cols // 2,
+        value=int(right_border_cols) if "right_border_cols" in locals() else 140,
+        step=10,
+    )
+
+with batch_border_col3:
+    batch_min_size = st.number_input(
+        "Batch minimum object size",
+        min_value=0,
+        max_value=100000,
+        value=int(min_size) if "min_size" in locals() else 500,
+        step=100,
+    )
+
+batch_option_col1, batch_option_col2 = st.columns(2)
+
+with batch_option_col1:
+    batch_fill_holes = st.checkbox(
+        "Batch fill holes",
+        value=bool(fill_holes) if "fill_holes" in locals() else True,
+    )
+
+with batch_option_col2:
+    batch_keep_largest = st.checkbox(
+        "Batch keep largest object only",
+        value=bool(keep_largest) if "keep_largest" in locals() else True,
+    )
+
+batch_pre_col1, batch_pre_col2, batch_pre_col3 = st.columns(3)
+
+with batch_pre_col1:
+    batch_preprocess = st.selectbox(
+        "Batch preprocessing method",
+        options=[
+            "raw",
+            "savgol",
+            "snv",
+            "msc",
+            "first_derivative",
+            "second_derivative",
+            "minmax",
+            "area",
+        ],
+        index=0,
+    )
+
+with batch_pre_col2:
+    batch_window_length = st.slider(
+        "Batch SavGol window length",
+        min_value=5,
+        max_value=51,
+        value=11,
+        step=2,
+    )
+
+with batch_pre_col3:
+    batch_polyorder = st.slider(
+        "Batch SavGol polyorder",
+        min_value=1,
+        max_value=5,
+        value=2,
+        step=1,
+    )
+
+default_batch_output = (
+    Path("data")
+    / "outputs"
+    / f"batch_dataset_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+)
+
+batch_output_dir = st.text_input(
+    "Batch output directory",
+    value=str(default_batch_output),
+)
+
+if st.button("Run batch dataset builder"):
+    if not batch_root:
+        st.warning("Enter a root folder first.")
+    else:
+        try:
+            with st.spinner("Processing batch dataset... This may take a while."):
+                batch_result = run_batch_dataset_builder(
+                    root=batch_root,
+                    output_dir=batch_output_dir,
+                    mode=batch_mode_label,
+                    max_samples=int(max_samples),
+                    segmentation_band=int(batch_segmentation_band),
+                    segmentation_method=batch_method_label,
+                    manual_threshold=float(batch_manual_threshold),
+                    invert=bool(batch_invert),
+                    left_border=int(batch_left_border),
+                    right_border=int(batch_right_border),
+                    min_size=int(batch_min_size),
+                    fill_holes=bool(batch_fill_holes),
+                    keep_largest=bool(batch_keep_largest),
+                    preprocess=batch_preprocess,
+                    window_length=int(batch_window_length),
+                    polyorder=int(batch_polyorder),
+                    clip_output=clip_output,
+                )
+
+            st.success(
+                f"Batch completed: {batch_result['successful_count']} successful, "
+                f"{batch_result['failed_count']} failed."
+            )
+
+            st.write(f"Output folder: `{batch_result['output_dir']}`")
+            st.write(f"Master feature table: `{batch_result['master_csv']}`")
+            st.write(f"Batch summary: `{batch_result['summary_csv']}`")
+
+            if batch_result["failed_csv"] is not None:
+                st.warning(f"Some samples failed. See: `{batch_result['failed_csv']}`")
+
+            st.subheader("Batch summary preview")
+            st.dataframe(batch_result["summary_df"], use_container_width=True)
+
+            st.subheader("Master feature table preview")
+            st.dataframe(batch_result["master_df"].head(), use_container_width=True)
+
+        except Exception as error:
+            st.error("Batch dataset builder failed.")
+            st.exception(error)
