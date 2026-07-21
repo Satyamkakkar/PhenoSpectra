@@ -39,10 +39,26 @@ from spectraflow.preprocessing import preprocess_spectrum_dataframe
 from spectraflow.batch import (
     find_sample_hdrs,
     find_reference_hdr,
+    sample_id_from_path, 
     run_batch_dataset_builder,
 )
 
+from spectraflow.labels import (
+    load_labels_csv,
+    merge_features_with_labels,
+    summarize_targets,
+    save_modeling_dataset,
+)
 
+from spectraflow.feature_engineering import (
+    SUPPORTED_STATISTICS,
+    COMMON_INDEX_DEFINITIONS,
+)
+
+from spectraflow.feature_selection import (
+    rank_features,
+    save_feature_ranking,
+)
 st.set_page_config(
     page_title="SpectraFlow AI",
     page_icon="🌈",
@@ -86,7 +102,8 @@ def dataframe_to_csv_bytes(df: pd.DataFrame) -> bytes:
 
 
 def make_sample_label(index: int, hdr_path: Path) -> str:
-    return f"{index + 1}. {hdr_path.stem}  —  {hdr_path.parent.name}"
+    sample_id = sample_id_from_path(hdr_path)
+    return f"{index + 1}. {sample_id}  —  {hdr_path.parent.name}"
 
 
 def resolve_batch_mode(data_mode_label: str) -> str:
@@ -188,7 +205,7 @@ with st.expander("Show detected sample HDR files"):
     detected_df = pd.DataFrame(
         {
             "sample_index": list(range(1, len(sample_hdrs) + 1)),
-            "sample_id": [p.stem for p in sample_hdrs],
+            "sample_id": [sample_id_from_path(p) for p in sample_hdrs],
             "hdr_path": [str(p) for p in sample_hdrs],
         }
     )
@@ -767,6 +784,128 @@ with batch_pre_col3:
         step=1,
     )
 
+st.subheader("Feature Engineering Studio")
+
+st.markdown(
+    """
+    Choose which engineered features should be created for each masked sample.
+    These features will be saved in `engineered_features.csv`.
+    """
+)
+
+stat_label_map = {
+    "Mean": "mean",
+    "Standard deviation": "std",
+    "Median": "median",
+    "10th percentile": "p10",
+    "25th percentile": "p25",
+    "75th percentile": "p75",
+    "90th percentile": "p90",
+    "Minimum": "min",
+    "Maximum": "max",
+    "Range": "range",
+}
+
+selected_stat_labels = st.multiselect(
+    "Band-level statistics",
+    options=list(stat_label_map.keys()),
+    default=["Mean"],
+    help="Each selected statistic creates one feature per wavelength/band.",
+)
+
+feature_statistics = [
+    stat_label_map[label] for label in selected_stat_labels
+]
+
+if len(feature_statistics) == 0:
+    st.warning("Select at least one band-level statistic. Defaulting to mean.")
+    feature_statistics = ["mean"]
+
+common_index_options = [definition["name"] for definition in COMMON_INDEX_DEFINITIONS]
+
+selected_common_indices = st.multiselect(
+    "Common spectral / vegetation indices",
+    options=common_index_options,
+    default=common_index_options,
+    help="Indices are calculated using the nearest available wavelengths.",
+)
+
+include_common_indices = len(selected_common_indices) > 0
+
+with st.expander("Show common index definitions"):
+    common_index_df = pd.DataFrame(COMMON_INDEX_DEFINITIONS)
+    st.dataframe(common_index_df, use_container_width=True)
+
+st.markdown("### Custom Two-Band Index")
+
+use_custom_index = st.checkbox(
+    "Add custom two-band index",
+    value=False,
+)
+
+custom_indices = []
+
+if use_custom_index:
+    custom_col1, custom_col2, custom_col3, custom_col4 = st.columns(4)
+
+    with custom_col1:
+        custom_index_name = st.text_input(
+            "Custom index name",
+            value="custom_index_1",
+        )
+
+    with custom_col2:
+        custom_a_nm = st.number_input(
+            "A wavelength (nm)",
+            min_value=0.0,
+            max_value=3000.0,
+            value=670.0,
+            step=1.0,
+        )
+
+    with custom_col3:
+        custom_b_nm = st.number_input(
+            "B wavelength (nm)",
+            min_value=0.0,
+            max_value=3000.0,
+            value=800.0,
+            step=1.0,
+        )
+
+    with custom_col4:
+        custom_formula_label = st.selectbox(
+            "Formula",
+            options=[
+                "Normalized difference: (B - A) / (B + A)",
+                "Ratio: B / A",
+                "Difference: B - A",
+                "Sum: B + A",
+                "Product: B * A",
+            ],
+        )
+
+    formula_map = {
+        "Normalized difference: (B - A) / (B + A)": "normalized_difference",
+        "Ratio: B / A": "ratio",
+        "Difference: B - A": "difference",
+        "Sum: B + A": "sum",
+        "Product: B * A": "product",
+    }
+
+    custom_indices.append(
+        {
+            "name": custom_index_name,
+            "formula": formula_map[custom_formula_label],
+            "a_nm": float(custom_a_nm),
+            "b_nm": float(custom_b_nm),
+        }
+    )
+
+    st.info(
+        f"Custom index will use nearest available bands to "
+        f"{custom_a_nm:.1f} nm and {custom_b_nm:.1f} nm."
+    )
+
 if "batch_output_dir" not in st.session_state:
     st.session_state["batch_output_dir"] = str(
         Path("data")
@@ -801,6 +940,9 @@ with st.expander("Review batch settings before running"):
                 "window_length",
                 "polyorder",
                 "clip_output",
+                "feature_statistics",
+                "common_indices",
+                "custom_indices",
             ],
             "value": [
                 str(dataset_root_path),
@@ -819,6 +961,9 @@ with st.expander("Review batch settings before running"):
                 int(batch_window_length),
                 int(batch_polyorder),
                 bool(clip_output),
+                ", ".join(feature_statistics),
+                ", ".join(selected_common_indices) if selected_common_indices else "None",
+                str(custom_indices) if custom_indices else "None",
             ],
         }
     )
@@ -847,6 +992,9 @@ if run_batch:
                 window_length=int(batch_window_length),
                 polyorder=int(batch_polyorder),
                 clip_output=bool(clip_output),
+                include_common_indices=include_common_indices,
+                common_index_names=selected_common_indices,
+                custom_indices=custom_indices,
             )
 
         st.session_state["batch_result"] = batch_result
@@ -878,13 +1026,16 @@ st.write(f"Output folder: `{batch_result['output_dir']}`")
 st.write(f"Master feature table: `{batch_result['master_csv']}`")
 st.write(f"Batch summary: `{batch_result['summary_csv']}`")
 
+if "engineered_csv" in batch_result:
+    st.write(f"Engineered feature table: `{batch_result['engineered_csv']}`")
+
 if batch_result["failed_csv"] is not None:
     st.warning(f"Some samples failed. See: `{batch_result['failed_csv']}`")
 
 summary_df = batch_result["summary_df"]
 master_df = batch_result["master_df"]
 
-result_col1, result_col2 = st.columns(2)
+result_col1, result_col2, result_col3 = st.columns(3)
 
 with result_col1:
     st.download_button(
@@ -902,11 +1053,23 @@ with result_col2:
         mime="text/csv",
     )
 
+with result_col3:
+    if "engineered_df" in batch_result:
+        st.download_button(
+            label="Download engineered features CSV",
+            data=dataframe_to_csv_bytes(batch_result["engineered_df"]),
+            file_name="engineered_features.csv",
+            mime="text/csv",
+        )
+
 st.subheader("Batch Summary Table")
 st.dataframe(summary_df, use_container_width=True)
 
 st.subheader("Master Feature Table Preview")
 st.dataframe(master_df.head(), use_container_width=True)
+if "engineered_df" in batch_result:
+    st.subheader("Engineered Feature Table Preview")
+    st.dataframe(batch_result["engineered_df"].head(), use_container_width=True)
 
 st.subheader("Inspect Processed Sample")
 
@@ -978,3 +1141,389 @@ if processed_spectrum_path.exists():
         st.dataframe(processed_spectrum_df, use_container_width=True)
 else:
     st.warning("Mean spectrum CSV not found for selected processed sample.")
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 8. LABEL / TARGET MANAGER
+# ---------------------------------------------------------------------
+
+st.header("8. Label / Target Manager")
+
+st.markdown(
+    """
+    Merge the batch feature table with a label/target CSV.
+
+    This creates the final `modeling_dataset.csv` that will be used for
+    classification or regression in the next phase.
+    """
+)
+
+feature_table_choice = st.radio(
+    "Feature table to merge with labels",
+    options=[
+        "Engineered features",
+        "Master spectrum features",
+    ],
+    horizontal=True,
+)
+
+if feature_table_choice == "Engineered features" and "engineered_df" in batch_result:
+    master_df_for_labels = batch_result["engineered_df"]
+    st.info("Using engineered feature table for label merge.")
+else:
+    master_df_for_labels = batch_result["master_df"]
+    st.info("Using master spectrum feature table for label merge.")
+
+label_input_mode = st.radio(
+    "Label CSV input method",
+    options=["Local CSV path", "Upload CSV"],
+    horizontal=True,
+)
+
+labels_df = None
+
+if label_input_mode == "Local CSV path":
+    label_csv_path = st.text_input(
+        "Label CSV path",
+        placeholder="/Users/satyamkakkar/.../labels.csv",
+    )
+
+    if label_csv_path:
+        try:
+            labels_df = load_labels_csv(label_csv_path)
+        except Exception as error:
+            st.error("Could not load label CSV.")
+            st.exception(error)
+
+else:
+    uploaded_label_file = st.file_uploader(
+        "Upload label CSV",
+        type=["csv"],
+    )
+
+    if uploaded_label_file is not None:
+        try:
+            labels_df = pd.read_csv(uploaded_label_file)
+        except Exception as error:
+            st.error("Could not read uploaded label CSV.")
+            st.exception(error)
+
+if labels_df is not None:
+    st.success(f"Loaded label table with {len(labels_df)} rows.")
+
+    with st.expander("Show label table preview"):
+        st.dataframe(labels_df.head(), use_container_width=True)
+
+    label_columns = labels_df.columns.tolist()
+
+    default_label_id_index = (
+        label_columns.index("sample_id")
+        if "sample_id" in label_columns
+        else 0
+    )
+
+    label_id_column = st.selectbox(
+        "Column in label CSV that identifies the sample",
+        options=label_columns,
+        index=default_label_id_index,
+    )
+
+    possible_target_columns = [
+        col for col in label_columns if col != label_id_column
+    ]
+
+    target_columns = st.multiselect(
+        "Select target/label columns",
+        options=possible_target_columns,
+        default=possible_target_columns[:1] if possible_target_columns else [],
+    )
+
+    clean_ids = st.checkbox(
+        "Clean sample IDs before matching",
+        value=True,
+        help="Recommended. This helps match IDs like sample_01.hdr to sample_01.",
+    )
+
+    if st.button("Merge features with labels", type="primary"):
+        if len(target_columns) == 0:
+            st.warning("Select at least one target column.")
+        else:
+            try:
+                merged_df, merge_report = merge_features_with_labels(
+                    master_df=master_df_for_labels,
+                    labels_df=labels_df,
+                    feature_id_column="sample_id",
+                    label_id_column=label_id_column,
+                    target_columns=target_columns,
+                    clean_ids=clean_ids,
+                )
+
+                modeling_output_path = (
+                    Path(batch_result["output_dir"]) / "modeling_dataset.csv"
+                )
+
+                save_modeling_dataset(
+                    merged_df=merged_df,
+                    output_path=modeling_output_path,
+                )
+
+                st.session_state["modeling_dataset_df"] = merged_df
+                st.session_state["modeling_target_columns"] = target_columns
+                st.session_state["modeling_output_path"] = modeling_output_path
+                st.session_state["label_merge_report"] = merge_report
+
+                st.success("Features and labels merged successfully.")
+                st.write(f"Saved modeling dataset: `{modeling_output_path}`")
+
+            except Exception as error:
+                st.error("Could not merge labels with feature table.")
+                st.exception(error)
+
+if "modeling_dataset_df" in st.session_state:
+    merged_df = st.session_state["modeling_dataset_df"]
+    target_columns = st.session_state["modeling_target_columns"]
+    modeling_output_path = st.session_state["modeling_output_path"]
+    merge_report = st.session_state["label_merge_report"]
+
+    st.subheader("Merge Report")
+
+    report_col1, report_col2, report_col3 = st.columns(3)
+    report_col1.metric("Feature rows", merge_report["feature_rows"])
+    report_col2.metric("Label rows", merge_report["label_rows"])
+    report_col3.metric("Matched samples", merge_report["matched_samples"])
+
+    report_col4, report_col5 = st.columns(2)
+    report_col4.metric(
+        "Features without labels",
+        merge_report["features_without_labels"],
+    )
+    report_col5.metric(
+        "Labels without features",
+        merge_report["labels_without_features"],
+    )
+
+    if merge_report["features_without_labels"] > 0:
+        with st.expander("Show feature IDs without labels"):
+            st.write(merge_report["feature_ids_without_labels"])
+
+    if merge_report["labels_without_features"] > 0:
+        with st.expander("Show label IDs without matching features"):
+            st.write(merge_report["label_ids_without_features"])
+
+    if len(merge_report["duplicate_label_ids"]) > 0:
+        with st.expander("Show duplicate label IDs"):
+            st.write(merge_report["duplicate_label_ids"])
+
+    st.subheader("Target Summary")
+
+    target_summary_df = summarize_targets(
+        merged_df=merged_df,
+        target_columns=target_columns,
+    )
+
+    st.dataframe(target_summary_df, use_container_width=True)
+
+    st.subheader("Modeling Dataset Preview")
+
+    st.dataframe(merged_df.head(), use_container_width=True)
+
+    st.download_button(
+        label="Download modeling dataset CSV",
+        data=dataframe_to_csv_bytes(merged_df),
+        file_name="modeling_dataset.csv",
+        mime="text/csv",
+    )
+
+    st.write(f"Local saved file: `{modeling_output_path}`")
+
+    st.subheader("Target Distribution Preview")
+
+    selected_target_for_plot = st.selectbox(
+        "Choose target to inspect",
+        options=target_columns,
+    )
+
+    if selected_target_for_plot in merged_df.columns:
+        if pd.api.types.is_numeric_dtype(merged_df[selected_target_for_plot]):
+            fig_target = px.histogram(
+                merged_df,
+                x=selected_target_for_plot,
+                title=f"Distribution of {selected_target_for_plot}",
+            )
+            st.plotly_chart(fig_target, use_container_width=True)
+        else:
+            counts_df = (
+                merged_df[selected_target_for_plot]
+                .value_counts(dropna=False)
+                .reset_index()
+            )
+            counts_df.columns = [selected_target_for_plot, "count"]
+
+            fig_target = px.bar(
+                counts_df,
+                x=selected_target_for_plot,
+                y="count",
+                title=f"Class counts for {selected_target_for_plot}",
+            )
+            st.plotly_chart(fig_target, use_container_width=True)
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 9. FEATURE SELECTION STUDIO
+# ---------------------------------------------------------------------
+
+st.header("9. Feature Selection Studio")
+
+st.markdown(
+    """
+    Rank wavelengths and engineered features based on how informative they are
+    for a selected target column.
+    """
+)
+
+if "modeling_dataset_df" not in st.session_state:
+    st.info("Create a modeling dataset in the Label / Target Manager first.")
+else:
+    modeling_df = st.session_state["modeling_dataset_df"]
+    available_targets = st.session_state.get("modeling_target_columns", [])
+
+    if len(available_targets) == 0:
+        st.warning("No target columns found. Merge labels first.")
+    else:
+        fs_col1, fs_col2, fs_col3 = st.columns(3)
+
+        with fs_col1:
+            fs_target = st.selectbox(
+                "Target column",
+                options=available_targets,
+            )
+
+        with fs_col2:
+            fs_task_type = st.selectbox(
+                "Task type",
+                options=["auto", "classification", "regression"],
+                index=0,
+            )
+
+        with fs_col3:
+            fs_top_k = st.number_input(
+                "Top features to show",
+                min_value=5,
+                max_value=500,
+                value=30,
+                step=5,
+            )
+
+        if fs_task_type == "classification":
+            method_options = ["anova", "mutual_info"]
+            default_methods = ["anova", "mutual_info"]
+        elif fs_task_type == "regression":
+            method_options = ["f_regression", "mutual_info", "correlation"]
+            default_methods = ["f_regression", "mutual_info", "correlation"]
+        else:
+            method_options = [
+                "anova",
+                "f_regression",
+                "mutual_info",
+                "correlation",
+            ]
+            default_methods = ["mutual_info"]
+
+        fs_methods = st.multiselect(
+            "Feature ranking methods",
+            options=method_options,
+            default=default_methods,
+        )
+
+        st.info(
+            "This ranking is exploratory. In final modeling, feature selection should be inside cross-validation."
+        )
+
+        if st.button("Rank features", type="primary"):
+            if len(fs_methods) == 0:
+                st.warning("Select at least one ranking method.")
+            else:
+                try:
+                    with st.spinner("Ranking features..."):
+                        ranking_df, ranking_report = rank_features(
+                            df=modeling_df,
+                            target_column=fs_target,
+                            task_type=fs_task_type,
+                            methods=fs_methods,
+                            top_k=int(fs_top_k),
+                        )
+
+                        ranking_output_path = (
+                            Path(batch_result["output_dir"])
+                            / f"feature_ranking_{fs_target}.csv"
+                        )
+
+                        save_feature_ranking(
+                            ranking_df=ranking_df,
+                            output_path=ranking_output_path,
+                        )
+
+                        st.session_state["feature_ranking_df"] = ranking_df
+                        st.session_state["feature_ranking_report"] = ranking_report
+                        st.session_state["feature_ranking_output_path"] = ranking_output_path
+
+                    st.success("Feature ranking completed.")
+                    st.write(f"Saved ranking table: `{ranking_output_path}`")
+
+                except Exception as error:
+                    st.error("Feature ranking failed.")
+                    st.exception(error)
+
+        if "feature_ranking_df" in st.session_state:
+            ranking_df = st.session_state["feature_ranking_df"]
+            ranking_report = st.session_state["feature_ranking_report"]
+            ranking_output_path = st.session_state["feature_ranking_output_path"]
+
+            st.subheader("Feature Ranking Report")
+
+            fs_m1, fs_m2, fs_m3 = st.columns(3)
+            fs_m1.metric("Samples used", ranking_report["n_samples_used"])
+            fs_m2.metric("Features available", ranking_report["n_features_available"])
+            fs_m3.metric("Features returned", ranking_report["n_features_returned"])
+
+            st.write(f"Task type: `{ranking_report['task_type']}`")
+            st.write(f"Methods: `{', '.join(ranking_report['methods'])}`")
+
+            st.subheader("Top Ranked Features")
+
+            st.dataframe(ranking_df, use_container_width=True)
+
+            st.download_button(
+                label="Download feature ranking CSV",
+                data=dataframe_to_csv_bytes(ranking_df),
+                file_name=f"feature_ranking_{ranking_report['target_column']}.csv",
+                mime="text/csv",
+            )
+
+            score_columns = [
+                col
+                for col in ranking_df.columns
+                if col not in ["feature", "rank"]
+                and "p_value" not in col
+            ]
+
+            plot_score_col = st.selectbox(
+                "Score column to plot",
+                options=score_columns,
+            )
+
+            plot_df = ranking_df.head(30).copy()
+
+            fig_rank = px.bar(
+                plot_df.sort_values(plot_score_col, ascending=True),
+                x=plot_score_col,
+                y="feature",
+                orientation="h",
+                title=f"Top features by {plot_score_col}",
+            )
+
+            st.plotly_chart(fig_rank, use_container_width=True)
+
+            st.write(f"Local saved file: `{ranking_output_path}`")

@@ -28,6 +28,7 @@ from spectraflow.features import (
 )
 from spectraflow.preprocessing import apply_preprocessing
 
+from spectraflow.feature_engineering import extract_engineered_features_for_sample
 
 def is_reference_hdr(path: Path) -> bool:
     name = path.name.lower()
@@ -78,7 +79,36 @@ def find_reference_hdr(sample_hdr: Path, ref_type: str) -> Path | None:
 
 
 def sample_id_from_path(path: Path) -> str:
-    return path.stem
+    """
+    Creates a clean sample ID from HDR path.
+
+    Normal case:
+        sundm_1.hdr -> sundm_1
+
+    Living Optics case:
+        118_M_1_01_VIEW1.ENVI/frame.hdr -> 118_M_1_01_VIEW1
+    """
+    path = Path(path)
+
+    generic_file_names = {
+        "frame",
+        "capture",
+        "raw",
+        "image",
+        "data",
+    }
+
+    stem = path.stem.strip()
+
+    if stem.lower() in generic_file_names:
+        parent_name = path.parent.name.strip()
+
+        if parent_name.lower().endswith(".envi"):
+            parent_name = parent_name[:-5]
+
+        return parent_name
+
+    return stem
 
 
 def process_one_sample_batch(
@@ -98,6 +128,10 @@ def process_one_sample_batch(
     window_length: int,
     polyorder: int,
     clip_output: bool,
+    feature_statistics: list[str] | None = None,
+    include_common_indices: bool = True,
+    common_index_names: list[str] | None = None,
+    custom_indices: list[dict] | None = None,
 ) -> dict:
     sample_id = sample_id_from_path(sample_hdr)
     sample_output_dir = output_dir / "per_sample" / sample_id
@@ -202,6 +236,19 @@ def process_one_sample_batch(
         polyorder=polyorder,
     )
 
+    engineered_features = extract_engineered_features_for_sample(
+        sample_id=sample_id,
+        sample_cube=sample_cube,
+        mask=mask,
+        statistics=feature_statistics if feature_statistics is not None else ["mean"],
+        white_cube=white_cube,
+        dark_cube=dark_cube,
+        clip_output=clip_output,
+        include_common_indices=include_common_indices,
+        common_index_names=common_index_names,
+        custom_indices=custom_indices,
+    )
+
     return {
         "sample_id": sample_id,
         "sample_hdr": str(sample_hdr),
@@ -216,6 +263,7 @@ def process_one_sample_batch(
         "spectrum_csv": str(spectrum_csv),
         "mean_spectrum": mean_spectrum,
         "preprocessed_spectrum": preprocessed_spectrum,
+        "engineered_features": engineered_features,
         "wavelengths": sample_cube.wavelengths,
     }
 
@@ -291,6 +339,10 @@ def run_batch_dataset_builder(
     window_length: int = 11,
     polyorder: int = 2,
     clip_output: bool = True,
+    feature_statistics: list[str] | None = None,
+    include_common_indices: bool = True,
+    common_index_names: list[str] | None = None,
+    custom_indices: list[dict] | None = None,
 ) -> dict:
     root = Path(root).expanduser().resolve()
 
@@ -334,6 +386,10 @@ def run_batch_dataset_builder(
                 window_length=window_length,
                 polyorder=polyorder,
                 clip_output=clip_output,
+                feature_statistics=feature_statistics,
+                include_common_indices=include_common_indices,
+                common_index_names=common_index_names,
+                custom_indices=custom_indices,
             )
             results.append(result)
 
@@ -351,11 +407,18 @@ def run_batch_dataset_builder(
     master_df = build_master_table(results, use_preprocessed=True)
     summary_df = build_summary_table(results)
 
+    engineered_df = pd.DataFrame(
+        [result["engineered_features"] for result in results]
+    )
+
     master_csv = output_dir / f"master_features_{preprocess}.csv"
     summary_csv = output_dir / "batch_summary.csv"
 
+    engineered_csv = output_dir / "engineered_features.csv"
+
     master_df.to_csv(master_csv, index=False)
     summary_df.to_csv(summary_csv, index=False)
+    engineered_df.to_csv(engineered_csv, index=False)
 
     failed_csv = None
 
@@ -373,4 +436,6 @@ def run_batch_dataset_builder(
         "failed_csv": failed_csv,
         "master_df": master_df,
         "summary_df": summary_df,
+        "engineered_csv": engineered_csv,
+        "engineered_df": engineered_df,
     }
