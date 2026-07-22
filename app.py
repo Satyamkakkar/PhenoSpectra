@@ -59,6 +59,13 @@ from spectraflow.feature_selection import (
     rank_features,
     save_feature_ranking,
 )
+
+from spectraflow.modeling import (
+    infer_modeling_task_type,
+    run_modeling_experiment,
+    save_modeling_outputs,
+)
+
 st.set_page_config(
     page_title="SpectraFlow AI",
     page_icon="🌈",
@@ -1527,3 +1534,299 @@ else:
             st.plotly_chart(fig_rank, use_container_width=True)
 
             st.write(f"Local saved file: `{ranking_output_path}`")
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 10. MODELING STUDIO
+# ---------------------------------------------------------------------
+
+st.header("10. Modeling Studio")
+
+st.markdown(
+    """
+    Train baseline classification or regression models using the merged modeling dataset.
+    """
+)
+
+if "modeling_dataset_df" not in st.session_state:
+    st.info("Create a modeling dataset in the Label / Target Manager first.")
+else:
+    modeling_df = st.session_state["modeling_dataset_df"]
+    available_targets = st.session_state.get("modeling_target_columns", [])
+
+    if len(available_targets) == 0:
+        st.warning("No target columns found. Merge labels first.")
+    else:
+        model_col1, model_col2, model_col3 = st.columns(3)
+
+        with model_col1:
+            model_target = st.selectbox(
+                "Model target column",
+                options=available_targets,
+            )
+
+        inferred_task = infer_modeling_task_type(modeling_df[model_target])
+
+        with model_col2:
+            model_task_type = st.selectbox(
+                "Modeling task type",
+                options=["auto", "classification", "regression"],
+                index=0,
+            )
+
+        resolved_task_type = (
+            inferred_task if model_task_type == "auto" else model_task_type
+        )
+
+        with model_col3:
+            st.metric("Resolved task", resolved_task_type)
+
+        if resolved_task_type == "classification":
+            model_options = [
+                "Logistic Regression",
+                "SVM RBF",
+                "Random Forest",
+                "kNN",
+            ]
+            default_models = ["Logistic Regression", "Random Forest", "SVM RBF"]
+        else:
+            model_options = [
+                "Ridge Regression",
+                "Random Forest Regressor",
+                "SVR RBF",
+                "PLS Regression",
+            ]
+            default_models = ["Ridge Regression", "Random Forest Regressor", "PLS Regression"]
+
+        selected_models = st.multiselect(
+            "Models to train",
+            options=model_options,
+            default=default_models,
+        )
+
+        split_col1, split_col2, split_col3 = st.columns(3)
+
+        with split_col1:
+            test_size = st.slider(
+                "Test size",
+                min_value=0.10,
+                max_value=0.50,
+                value=0.25,
+                step=0.05,
+            )
+
+        with split_col2:
+            cv_folds = st.number_input(
+                "Cross-validation folds",
+                min_value=0,
+                max_value=10,
+                value=5,
+                step=1,
+                help="Use 0 or 1 to disable cross-validation.",
+            )
+
+        with split_col3:
+            random_state = st.number_input(
+                "Random state",
+                min_value=0,
+                max_value=9999,
+                value=42,
+                step=1,
+            )
+
+        use_top_ranked_features = False
+        top_feature_columns = None
+
+        if "feature_ranking_df" in st.session_state:
+            ranking_df_for_modeling = st.session_state["feature_ranking_df"]
+            ranking_report_for_modeling = st.session_state.get(
+                "feature_ranking_report",
+                {},
+            )
+
+            st.subheader("Optional: Use Top Ranked Features")
+
+            ranking_target = ranking_report_for_modeling.get("target_column", "unknown")
+
+            if ranking_target != model_target:
+                st.warning(
+                    f"The current feature ranking was created for `{ranking_target}`, "
+                    f"but the selected modeling target is `{model_target}`."
+                )
+
+            use_top_ranked_features = st.checkbox(
+                "Use top features from Feature Selection Studio",
+                value=False,
+            )
+
+            if use_top_ranked_features:
+                top_k_for_modeling = st.number_input(
+                    "Number of top ranked features to use",
+                    min_value=1,
+                    max_value=int(len(ranking_df_for_modeling)),
+                    value=min(30, int(len(ranking_df_for_modeling))),
+                    step=1,
+                )
+
+                top_feature_columns = (
+                    ranking_df_for_modeling["feature"]
+                    .head(int(top_k_for_modeling))
+                    .tolist()
+                )
+
+                st.write(
+                    f"Using top {len(top_feature_columns)} features from ranking table."
+                )
+
+        if resolved_task_type == "regression":
+            pls_components = st.slider(
+                "PLS components",
+                min_value=1,
+                max_value=20,
+                value=5,
+                step=1,
+            )
+        else:
+            pls_components = 5
+
+        st.info(
+            "For very small datasets, the app may skip holdout or cross-validation. "
+            "Training-data metrics are only for software testing, not final scientific reporting."
+        )
+
+        if st.button("Train baseline models", type="primary"):
+            if len(selected_models) == 0:
+                st.warning("Select at least one model.")
+            else:
+                try:
+                    with st.spinner("Training baseline models..."):
+                        modeling_result = run_modeling_experiment(
+                            df=modeling_df,
+                            target_column=model_target,
+                            task_type=model_task_type,
+                            model_names=selected_models,
+                            test_size=float(test_size),
+                            cv_folds=int(cv_folds),
+                            random_state=int(random_state),
+                            target_columns_to_exclude=available_targets,
+                            top_feature_columns=top_feature_columns,
+                            pls_components=int(pls_components),
+                        )
+
+                        modeling_output_dir = (
+                            Path(batch_result["output_dir"])
+                            / "modeling_outputs"
+                        )
+
+                        saved_paths = save_modeling_outputs(
+                            comparison_df=modeling_result["comparison_df"],
+                            predictions_df=modeling_result["predictions_df"],
+                            confusion_df=modeling_result["confusion_df"],
+                            output_dir=modeling_output_dir,
+                            target_column=model_target,
+                        )
+
+                        st.session_state["modeling_result"] = modeling_result
+                        st.session_state["modeling_saved_paths"] = saved_paths
+
+                    st.success("Modeling completed.")
+
+                except Exception as error:
+                    st.error("Modeling failed.")
+                    st.exception(error)
+
+        if "modeling_result" in st.session_state:
+            modeling_result = st.session_state["modeling_result"]
+            saved_paths = st.session_state["modeling_saved_paths"]
+
+            report = modeling_result["report"]
+            comparison_df = modeling_result["comparison_df"]
+            predictions_df = modeling_result["predictions_df"]
+            confusion_df = modeling_result["confusion_df"]
+
+            st.subheader("Modeling Report")
+
+            rep_col1, rep_col2, rep_col3 = st.columns(3)
+            rep_col1.metric("Best model", report["best_model_name"])
+            rep_col2.metric("Samples used", report["n_samples_used"])
+            rep_col3.metric("Features used", report["n_features_used"])
+
+            st.write(f"Task type: `{report['task_type']}`")
+            st.write(f"Evaluation mode: `{report['evaluation_mode']}`")
+
+            if len(report["warnings"]) > 0:
+                for warning in report["warnings"]:
+                    st.warning(warning)
+
+            st.subheader("Model Comparison")
+
+            st.dataframe(comparison_df, use_container_width=True)
+
+            st.download_button(
+                label="Download model comparison CSV",
+                data=dataframe_to_csv_bytes(comparison_df),
+                file_name=f"model_comparison_{report['target_column']}.csv",
+                mime="text/csv",
+            )
+
+            st.subheader("Predictions")
+
+            st.dataframe(predictions_df, use_container_width=True)
+
+            st.download_button(
+                label="Download predictions CSV",
+                data=dataframe_to_csv_bytes(predictions_df),
+                file_name=f"predictions_{report['target_column']}.csv",
+                mime="text/csv",
+            )
+
+            if report["task_type"] == "classification" and confusion_df is not None:
+                st.subheader("Confusion Matrix")
+
+                st.dataframe(confusion_df, use_container_width=True)
+
+                fig_cm = px.imshow(
+                    confusion_df,
+                    text_auto=True,
+                    title=f"Confusion Matrix — {report['best_model_name']}",
+                )
+
+                st.plotly_chart(fig_cm, use_container_width=True)
+
+                if saved_paths["confusion_path"] is not None:
+                    st.write(f"Saved confusion matrix: `{saved_paths['confusion_path']}`")
+
+            if report["task_type"] == "regression":
+                st.subheader("Actual vs Predicted")
+
+                fig_reg = px.scatter(
+                    predictions_df,
+                    x="actual",
+                    y="predicted",
+                    hover_data=["sample_id"],
+                    title=f"Actual vs Predicted — {report['best_model_name']}",
+                )
+
+                min_val = min(
+                    predictions_df["actual"].min(),
+                    predictions_df["predicted"].min(),
+                )
+                max_val = max(
+                    predictions_df["actual"].max(),
+                    predictions_df["predicted"].max(),
+                )
+
+                fig_reg.add_trace(
+                    go.Scatter(
+                        x=[min_val, max_val],
+                        y=[min_val, max_val],
+                        mode="lines",
+                        name="Ideal prediction",
+                    )
+                )
+
+                st.plotly_chart(fig_reg, use_container_width=True)
+
+            st.write(f"Saved model comparison: `{saved_paths['comparison_path']}`")
+            st.write(f"Saved predictions: `{saved_paths['predictions_path']}`")
