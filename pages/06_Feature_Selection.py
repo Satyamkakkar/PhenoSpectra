@@ -66,7 +66,7 @@ with skip_col1:
 
 with skip_col2:
     st.page_link(
-        "pages/06_Modeling_Studio.py",
+        "pages/07_Modeling_Studio.py",
         label="Skip: Go to Modeling",
         icon="➡️",
     )
@@ -433,21 +433,21 @@ nav_col1, nav_col2, nav_col3 = st.columns(3)
 
 with nav_col1:
     st.page_link(
-        "pages/04_Label_Manager.py",
+        "pages/05_Label_Manager.py",
         label="Back: Label Manager",
         icon="⬅️",
     )
 
 with nav_col2:
     st.page_link(
-        "pages/06_Modeling_Studio.py",
+        "pages/07_Modeling_Studio.py",
         label="Skip to Modeling",
         icon="➡️",
     )
 
 with nav_col3:
     st.page_link(
-        "pages/06_Modeling_Studio.py",
+        "pages/07_Modeling_Studio.py",
         label="Next: Modeling Studio",
         icon="✅",
     )

@@ -43,6 +43,29 @@ from ui.helpers import (
     require_session_keys,
 )
 
+def normalize_trace_for_display(values):
+    """
+    Normalize one curve only for plotting comparison.
+    This does not change saved CSV values.
+    """
+    arr = np.asarray(values, dtype=float)
+    out = arr.copy()
+
+    finite = np.isfinite(arr)
+
+    if finite.sum() == 0:
+        return out
+
+    mean = np.nanmean(arr[finite])
+    std = np.nanstd(arr[finite])
+
+    if std < 1e-12:
+        out[finite] = arr[finite] - mean
+    else:
+        out[finite] = (arr[finite] - mean) / std
+
+    return out
+
 
 st.set_page_config(
     page_title="Preview and Segmentation",
@@ -568,29 +591,63 @@ if extract_preview_spectrum:
                 x_col_pre = "band_index"
                 x_label_pre = "Band index"
 
+            plot_display_mode = st.radio(
+                "Preprocessing plot display mode",
+                options=[
+                    "Actual values",
+                    "Normalize each curve for visual comparison",
+                ],
+                index=1 if len(selected_methods) > 1 else 0,
+                horizontal=True,
+                help=(
+                    "Actual values shows the real transformed values. "
+                    "Normalize each curve only changes the plot display so methods with different scales "
+                    "can be compared visually."
+                ),
+            )
+
             fig_pre = go.Figure()
 
             for label in selected_method_labels:
                 method_key = method_options[label]
 
                 if method_key in processed_df.columns:
+                    y_values = processed_df[method_key].to_numpy(dtype=float)
+
+                    if plot_display_mode == "Normalize each curve for visual comparison":
+                        y_plot = normalize_trace_for_display(y_values)
+                    else:
+                        y_plot = y_values
+
                     fig_pre.add_trace(
                         go.Scatter(
                             x=processed_df[x_col_pre],
-                            y=processed_df[method_key],
+                            y=y_plot,
                             mode="lines",
                             name=label,
                         )
                     )
 
+            if plot_display_mode == "Normalize each curve for visual comparison":
+                y_axis_title = "Display-normalized value"
+                plot_title_suffix = "display-normalized"
+            else:
+                y_axis_title = "Preprocessed value"
+                plot_title_suffix = "actual values"
+
             fig_pre.update_layout(
-                title=f"Preprocessed spectrum comparison — {selected_hdr.stem}",
+                title=f"Preprocessed spectrum comparison — {selected_hdr.stem} ({plot_title_suffix})",
                 xaxis_title=x_label_pre,
-                yaxis_title="Preprocessed value",
+                yaxis_title=y_axis_title,
                 height=500,
             )
 
             st.plotly_chart(fig_pre, use_container_width=True)
+
+            if plot_display_mode == "Normalize each curve for visual comparison":
+                st.caption(
+                    "Only the plot is normalized for visibility. Downloaded CSV values remain the true preprocessing outputs."
+                )
 
             st.download_button(
                 label="Download preview preprocessed spectrum CSV",
@@ -629,7 +686,7 @@ with nav_col1:
 
 with nav_col2:
     st.page_link(
-        "pages/03_Batch_Processing.py",
-        label="Next: Batch Processing",
+        "pages/03_Heatmap_Studio.py",
+        label="Next: Heatmap Studio",
         icon="➡️",
     )

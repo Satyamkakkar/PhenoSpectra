@@ -377,14 +377,14 @@ nav_col1, nav_col2 = st.columns(2)
 
 with nav_col1:
     st.page_link(
-        "pages/03_Batch_Processing.py",
+        "pages/04_Batch_Processing.py",
         label="Back: Batch Processing",
         icon="⬅️",
     )
 
 with nav_col2:
     st.page_link(
-        "pages/05_Feature_Selection.py",
+        "pages/06_Feature_Selection.py",
         label="Next: Feature Selection",
         icon="➡️",
     )

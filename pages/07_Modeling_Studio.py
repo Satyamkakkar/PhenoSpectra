@@ -454,14 +454,14 @@ nav_col1, nav_col2 = st.columns(2)
 
 with nav_col1:
     st.page_link(
-        "pages/05_Feature_Selection.py",
+        "pages/06_Feature_Selection.py",
         label="Back: Feature Selection",
         icon="⬅️",
     )
 
 with nav_col2:
     st.page_link(
-        "pages/07_Results_and_Downloads.py",
+        "pages/08_Results_and_Downloads.py",
         label="Next: Results and Downloads",
         icon="➡️",
     )

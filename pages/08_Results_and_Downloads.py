@@ -37,6 +37,10 @@ batch_result = st.session_state["batch_result"]
 output_dir = Path(batch_result["output_dir"]).expanduser().resolve()
 
 
+# ---------------------------------------------------------------------
+# HELPER FUNCTIONS
+# ---------------------------------------------------------------------
+
 def read_file_bytes(path: str | Path) -> bytes:
     path = Path(path)
     return path.read_bytes()
@@ -52,6 +56,26 @@ def safe_read_csv(path: str | Path) -> pd.DataFrame | None:
         return pd.read_csv(path)
     except Exception:
         return None
+
+
+def make_widget_key(prefix: str, value: str | Path) -> str:
+    """
+    Streamlit needs unique keys when multiple widgets have similar labels/data.
+    This helper makes safe widget keys from paths or filenames.
+    """
+    safe_value = (
+        str(value)
+        .replace("/", "_")
+        .replace("\\", "_")
+        .replace(".", "_")
+        .replace(" ", "_")
+        .replace(":", "_")
+        .replace("(", "_")
+        .replace(")", "_")
+        .replace("[", "_")
+        .replace("]", "_")
+    )
+    return f"{prefix}_{safe_value}"
 
 
 # ---------------------------------------------------------------------
@@ -74,6 +98,7 @@ if not output_dir.exists():
 
 st.divider()
 
+
 # ---------------------------------------------------------------------
 # 2. IMPORTANT DOWNLOADS
 # ---------------------------------------------------------------------
@@ -86,7 +111,9 @@ if batch_result.get("summary_csv") is not None:
     important_files["batch_summary.csv"] = Path(batch_result["summary_csv"])
 
 if batch_result.get("master_csv") is not None:
-    important_files[Path(batch_result["master_csv"]).name] = Path(batch_result["master_csv"])
+    important_files[Path(batch_result["master_csv"]).name] = Path(
+        batch_result["master_csv"]
+    )
 
 if batch_result.get("engineered_csv") is not None:
     important_files["engineered_features.csv"] = Path(batch_result["engineered_csv"])
@@ -145,8 +172,9 @@ else:
 
     if len(existing_files) > 0:
         selected_important_file = st.selectbox(
-            "Choose file",
+            "Choose important file",
             options=list(existing_files.keys()),
+            key="select_important_file",
         )
 
         selected_path = existing_files[selected_important_file]
@@ -155,7 +183,12 @@ else:
             label=f"Download {selected_important_file}",
             data=read_file_bytes(selected_path),
             file_name=selected_important_file,
-            mime="text/csv" if selected_important_file.endswith(".csv") else "application/octet-stream",
+            mime=(
+                "text/csv"
+                if selected_important_file.endswith(".csv")
+                else "application/octet-stream"
+            ),
+            key=make_widget_key("download_important", selected_important_file),
         )
 
         if selected_important_file.endswith(".csv"):
@@ -167,6 +200,7 @@ else:
                 st.dataframe(preview_df.head(20), use_container_width=True)
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 3. SEPARATE FEATURE TABLES
@@ -180,11 +214,14 @@ if "feature_export_tables" in st.session_state:
     feature_file = st.selectbox(
         "Choose feature table to inspect",
         options=list(feature_export_tables.keys()),
+        key="select_feature_export_table",
     )
 
     feature_df = feature_export_tables[feature_file]
 
-    st.write(f"`{feature_file}`: {feature_df.shape[0]} rows × {feature_df.shape[1]} columns")
+    st.write(
+        f"`{feature_file}`: {feature_df.shape[0]} rows × {feature_df.shape[1]} columns"
+    )
 
     st.dataframe(feature_df.head(20), use_container_width=True)
 
@@ -193,6 +230,7 @@ if "feature_export_tables" in st.session_state:
         data=dataframe_to_csv_bytes(feature_df),
         file_name=feature_file,
         mime="text/csv",
+        key=make_widget_key("download_feature_table_selected", feature_file),
     )
 
     with st.expander("Download all separate feature tables"):
@@ -202,8 +240,9 @@ if "feature_export_tables" in st.session_state:
                 data=dataframe_to_csv_bytes(table),
                 file_name=filename,
                 mime="text/csv",
-                key=f"results_download_{filename}",
+                key=make_widget_key("download_all_feature_tables", filename),
             )
+
 else:
     feature_tables_dir = output_dir / "feature_tables"
 
@@ -214,10 +253,16 @@ else:
             selected_feature_csv = st.selectbox(
                 "Choose saved feature table",
                 options=[path.name for path in feature_csvs],
+                key="select_saved_feature_table",
             )
 
             selected_path = feature_tables_dir / selected_feature_csv
             selected_df = pd.read_csv(selected_path)
+
+            st.write(
+                f"`{selected_feature_csv}`: "
+                f"{selected_df.shape[0]} rows × {selected_df.shape[1]} columns"
+            )
 
             st.dataframe(selected_df.head(20), use_container_width=True)
 
@@ -226,6 +271,7 @@ else:
                 data=read_file_bytes(selected_path),
                 file_name=selected_feature_csv,
                 mime="text/csv",
+                key=make_widget_key("download_saved_feature_table", selected_feature_csv),
             )
         else:
             st.info("No separate feature table CSVs found.")
@@ -233,6 +279,7 @@ else:
         st.info("No separate feature tables found yet.")
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 4. INSPECT PROCESSED SAMPLE
@@ -256,6 +303,7 @@ else:
     selected_sample_id = st.selectbox(
         "Choose processed sample",
         options=sample_options,
+        key="select_processed_sample",
     )
 
     selected_row = summary_df[
@@ -295,6 +343,17 @@ else:
                     caption=label,
                     use_container_width=True,
                 )
+
+                st.download_button(
+                    label=f"Download {label}",
+                    data=read_file_bytes(image_path),
+                    file_name=image_path.name,
+                    mime="application/octet-stream",
+                    key=make_widget_key(
+                        f"download_sample_image_{label}",
+                        f"{selected_sample_id}_{image_path.name}",
+                    ),
+                )
             else:
                 st.warning(f"{label} image not found.")
 
@@ -313,7 +372,11 @@ else:
                 x_col = "band_index"
                 x_label = "Band index"
 
-            y_col = "mean_intensity" if "mean_intensity" in spectrum_df.columns else spectrum_df.columns[-1]
+            y_col = (
+                "mean_intensity"
+                if "mean_intensity" in spectrum_df.columns
+                else spectrum_df.columns[-1]
+            )
 
             fig_spectrum = px.line(
                 spectrum_df,
@@ -333,6 +396,10 @@ else:
                 data=read_file_bytes(spectrum_path),
                 file_name=f"{selected_sample_id}_mean_spectrum.csv",
                 mime="text/csv",
+                key=make_widget_key(
+                    "download_sample_mean_spectrum",
+                    f"{selected_sample_id}_{spectrum_path.name}",
+                ),
             )
 
             with st.expander("Show spectrum table"):
@@ -341,6 +408,7 @@ else:
             st.warning("Spectrum CSV not found for this sample.")
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 5. ALL GENERATED FILES
@@ -379,6 +447,7 @@ else:
     selected_generated_file = st.selectbox(
         "Preview/download generated file",
         options=all_files_df["relative_path"].tolist(),
+        key="select_generated_file",
     )
 
     selected_generated_path = output_dir / selected_generated_file
@@ -398,6 +467,7 @@ else:
             data=read_file_bytes(selected_generated_path),
             file_name=selected_generated_path.name,
             mime="text/csv",
+            key=make_widget_key("download_generated_csv", selected_generated_file),
         )
 
     elif selected_generated_path.suffix.lower() in [".png", ".jpg", ".jpeg"]:
@@ -412,6 +482,7 @@ else:
             data=read_file_bytes(selected_generated_path),
             file_name=selected_generated_path.name,
             mime="application/octet-stream",
+            key=make_widget_key("download_generated_image", selected_generated_file),
         )
 
     else:
@@ -420,15 +491,21 @@ else:
             data=read_file_bytes(selected_generated_path),
             file_name=selected_generated_path.name,
             mime="application/octet-stream",
+            key=make_widget_key("download_generated_other", selected_generated_file),
         )
 
 st.divider()
+
+
+# ---------------------------------------------------------------------
+# NAVIGATION
+# ---------------------------------------------------------------------
 
 nav_col1, nav_col2 = st.columns(2)
 
 with nav_col1:
     st.page_link(
-        "pages/06_Modeling_Studio.py",
+        "pages/07_Modeling_Studio.py",
         label="Back: Modeling Studio",
         icon="⬅️",
     )

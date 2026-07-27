@@ -501,7 +501,7 @@ with nav_col1:
 
 with nav_col2:
     st.page_link(
-        "pages/04_Label_Manager.py",
+        "pages/05_Label_Manager.py",
         label="Next: Label Manager",
         icon="➡️",
     )
