@@ -16,25 +16,27 @@ from ui.helpers import (
     dataframe_to_csv_bytes,
     require_session_keys,
 )
-
+from ui.theme import apply_theme, page_header
 
 st.set_page_config(
     page_title="Modeling Studio",
-    page_icon="🤖",
+    page_icon="",
     layout="wide",
 )
 
-st.title("🤖 6. Modeling Studio")
+apply_theme()
 
-st.markdown(
-    """
-    Train baseline classification or regression models using the modeling dataset.
-
-    Feature selection is optional. You can train using all features or only the top-ranked
-    features from Feature Selection.
-    """
+page_header(
+    title="Modeling Studio",
+    subtitle=(
+        "Train classification or regression models using the prepared modeling dataset. "
+        "Use all features or selected top-ranked features from Feature Selection."
+    ),
 )
 
+st.markdown(
+    "Configure the target, feature set, model family, and evaluation settings before training."
+)
 st.divider()
 
 require_session_keys(
@@ -63,11 +65,20 @@ summary_col1.metric("Rows", modeling_df.shape[0])
 summary_col2.metric("Columns", modeling_df.shape[1])
 summary_col3.metric("Targets", len(available_targets))
 
-st.write(f"Modeling dataset: `{modeling_output_path}`")
-st.write(f"Feature source: `{st.session_state.get('modeling_feature_source', 'unknown')}`")
+feature_source = st.session_state.get("modeling_feature_source", "unknown")
 
-with st.expander("Show modeling dataset preview"):
-    st.dataframe(modeling_df.head(), use_container_width=True)
+st.markdown(f"Feature source: `{feature_source}`")
+
+with st.expander("Show modeling dataset details", expanded=False):
+    st.code(
+        f"Modeling dataset:\n{modeling_output_path}",
+        language="text",
+    )
+
+    st.dataframe(
+        modeling_df.head(),
+        use_container_width=True,
+    )
 
 st.divider()
 
@@ -326,34 +337,95 @@ if "modeling_result" in st.session_state:
     result_col3.metric("Samples used", report["n_samples_used"])
     result_col4.metric("Features used", report["n_features_used"])
 
-    st.write(f"Evaluation mode: `{report['evaluation_mode']}`")
+    st.markdown(f"Evaluation mode: `{report['evaluation_mode']}`")
 
     if len(report["warnings"]) > 0:
-        for warning in report["warnings"]:
-            st.warning(warning)
+        with st.expander("Show modeling warnings", expanded=False):
+            for warning in report["warnings"]:
+                st.warning(warning)
 
-    st.subheader("Model Comparison")
-
-    st.dataframe(comparison_df, use_container_width=True)
-
-    st.download_button(
-        label="Download model comparison CSV",
-        data=dataframe_to_csv_bytes(comparison_df),
-        file_name=Path(saved_paths["comparison_path"]).name,
-        mime="text/csv",
+    (
+        overview_tab,
+        comparison_tab,
+        predictions_tab,
+        diagnostic_tab,
+        download_tab,
+        location_tab,
+    ) = st.tabs(
+        [
+            "Overview",
+            "Model comparison",
+            "Predictions",
+            "Diagnostics",
+            "Download files",
+            "File locations",
+        ]
     )
 
-    if report["task_type"] == "classification":
-        score_cols = [
-            col for col in comparison_df.columns
-            if col in ["accuracy", "balanced_accuracy", "f1_weighted", "cv_f1_weighted_mean"]
-        ]
+    with overview_tab:
+        st.markdown(
+            """
+            Modeling is complete. Review model comparison, predictions, and diagnostic plots
+            using the tabs above.
+            """
+        )
+
+        if report["task_type"] == "classification":
+            key_metrics = [
+                col for col in ["accuracy", "balanced_accuracy", "f1_weighted"]
+                if col in comparison_df.columns
+            ]
+        else:
+            key_metrics = [
+                col for col in ["r2", "rmse", "mae"]
+                if col in comparison_df.columns
+            ]
+
+        if len(key_metrics) > 0:
+            overview_df = comparison_df[["model"] + key_metrics].copy()
+            st.dataframe(
+                overview_df,
+                use_container_width=True,
+            )
+
+        st.page_link(
+            "pages/08_Results_and_Downloads.py",
+            label="Next: Results and Downloads",
+        )
+
+    with comparison_tab:
+        st.markdown("Compare trained models and visualize selected performance metrics.")
+
+        with st.expander("Show model comparison table", expanded=True):
+            st.dataframe(
+                comparison_df,
+                use_container_width=True,
+            )
+
+        if report["task_type"] == "classification":
+            score_cols = [
+                col for col in comparison_df.columns
+                if col in ["accuracy", "balanced_accuracy", "f1_weighted", "cv_f1_weighted_mean"]
+            ]
+        else:
+            score_cols = [
+                col for col in comparison_df.columns
+                if col in ["r2", "rmse", "mae", "cv_r2_mean", "cv_rmse_mean", "cv_mae_mean"]
+            ]
 
         if len(score_cols) > 0:
+            if report["task_type"] == "classification" and "f1_weighted" in score_cols:
+                default_score_index = score_cols.index("f1_weighted")
+            elif report["task_type"] == "regression" and "r2" in score_cols:
+                default_score_index = score_cols.index("r2")
+            else:
+                default_score_index = 0
+
             score_col = st.selectbox(
                 "Metric to visualize",
                 options=score_cols,
-                index=score_cols.index("f1_weighted") if "f1_weighted" in score_cols else 0,
+                index=default_score_index,
+                key="modeling_score_column_clean",
             )
 
             fig_compare = px.bar(
@@ -363,91 +435,143 @@ if "modeling_result" in st.session_state:
                 title=f"Model comparison by {score_col}",
             )
 
-            st.plotly_chart(fig_compare, use_container_width=True)
-
-    else:
-        score_cols = [
-            col for col in comparison_df.columns
-            if col in ["r2", "rmse", "mae", "cv_r2_mean", "cv_rmse_mean", "cv_mae_mean"]
-        ]
-
-        if len(score_cols) > 0:
-            score_col = st.selectbox(
-                "Metric to visualize",
-                options=score_cols,
-                index=score_cols.index("r2") if "r2" in score_cols else 0,
-            )
-
-            fig_compare = px.bar(
-                comparison_df,
-                x="model",
-                y=score_col,
-                title=f"Model comparison by {score_col}",
+            fig_compare.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
             )
 
             st.plotly_chart(fig_compare, use_container_width=True)
 
-    st.subheader("Predictions")
+    with predictions_tab:
+        st.markdown("Preview model predictions only when needed.")
 
-    st.dataframe(predictions_df, use_container_width=True)
-
-    st.download_button(
-        label="Download predictions CSV",
-        data=dataframe_to_csv_bytes(predictions_df),
-        file_name=Path(saved_paths["predictions_path"]).name,
-        mime="text/csv",
-    )
-
-    if report["task_type"] == "classification" and confusion_df is not None:
-        st.subheader("Confusion Matrix")
-
-        st.dataframe(confusion_df, use_container_width=True)
-
-        fig_cm = px.imshow(
-            confusion_df,
-            text_auto=True,
-            title=f"Confusion Matrix — {report['best_model_name']}",
+        st.dataframe(
+            predictions_df.head(50),
+            use_container_width=True,
         )
 
-        st.plotly_chart(fig_cm, use_container_width=True)
-
-        if saved_paths["confusion_path"] is not None:
-            st.write(f"Saved confusion matrix: `{saved_paths['confusion_path']}`")
-
-    if report["task_type"] == "regression":
-        st.subheader("Actual vs Predicted")
-
-        fig_reg = px.scatter(
-            predictions_df,
-            x="actual",
-            y="predicted",
-            hover_data=["sample_id"],
-            title=f"Actual vs Predicted — {report['best_model_name']}",
-        )
-
-        min_val = min(
-            predictions_df["actual"].min(),
-            predictions_df["predicted"].min(),
-        )
-        max_val = max(
-            predictions_df["actual"].max(),
-            predictions_df["predicted"].max(),
-        )
-
-        fig_reg.add_trace(
-            go.Scatter(
-                x=[min_val, max_val],
-                y=[min_val, max_val],
-                mode="lines",
-                name="Ideal prediction",
+        with st.expander("Show full predictions table", expanded=False):
+            st.dataframe(
+                predictions_df,
+                use_container_width=True,
             )
+
+    with diagnostic_tab:
+        if report["task_type"] == "classification" and confusion_df is not None:
+            st.subheader("Confusion Matrix")
+
+            with st.expander("Show confusion matrix table", expanded=False):
+                st.dataframe(
+                    confusion_df,
+                    use_container_width=True,
+                )
+
+            fig_cm = px.imshow(
+                confusion_df,
+                text_auto=True,
+                title=f"Confusion Matrix — {report['best_model_name']}",
+            )
+
+            fig_cm.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+            )
+
+            st.plotly_chart(fig_cm, use_container_width=True)
+
+        elif report["task_type"] == "regression":
+            st.subheader("Actual vs Predicted")
+
+            fig_reg = px.scatter(
+                predictions_df,
+                x="actual",
+                y="predicted",
+                hover_data=["sample_id"],
+                title=f"Actual vs Predicted — {report['best_model_name']}",
+            )
+
+            min_val = min(
+                predictions_df["actual"].min(),
+                predictions_df["predicted"].min(),
+            )
+            max_val = max(
+                predictions_df["actual"].max(),
+                predictions_df["predicted"].max(),
+            )
+
+            fig_reg.add_trace(
+                go.Scatter(
+                    x=[min_val, max_val],
+                    y=[min_val, max_val],
+                    mode="lines",
+                    name="Ideal prediction",
+                )
+            )
+
+            fig_reg.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+            )
+
+            st.plotly_chart(fig_reg, use_container_width=True)
+
+        else:
+            st.info("No diagnostic plot is available for this modeling run.")
+
+    with download_tab:
+        st.markdown("Download the main modeling output files.")
+
+        dl_col1, dl_col2, dl_col3 = st.columns(3)
+
+        with dl_col1:
+            st.download_button(
+                label="Download model comparison",
+                data=dataframe_to_csv_bytes(comparison_df),
+                file_name=Path(saved_paths["comparison_path"]).name,
+                mime="text/csv",
+                key="download_model_comparison_clean",
+            )
+
+        with dl_col2:
+            st.download_button(
+                label="Download predictions",
+                data=dataframe_to_csv_bytes(predictions_df),
+                file_name=Path(saved_paths["predictions_path"]).name,
+                mime="text/csv",
+                key="download_predictions_clean",
+            )
+
+        with dl_col3:
+            if saved_paths.get("confusion_path") is not None and confusion_df is not None:
+                st.download_button(
+                    label="Download confusion matrix",
+                    data=dataframe_to_csv_bytes(confusion_df),
+                    file_name=Path(saved_paths["confusion_path"]).name,
+                    mime="text/csv",
+                    key="download_confusion_matrix_clean",
+                )
+
+    with location_tab:
+        st.markdown("Internal output locations for this modeling run.")
+
+        st.code(
+            f"Model comparison:\n{saved_paths['comparison_path']}",
+            language="text",
         )
 
-        st.plotly_chart(fig_reg, use_container_width=True)
+        st.code(
+            f"Predictions:\n{saved_paths['predictions_path']}",
+            language="text",
+        )
 
-    st.write(f"Saved model comparison: `{saved_paths['comparison_path']}`")
-    st.write(f"Saved predictions: `{saved_paths['predictions_path']}`")
-
+        if saved_paths.get("confusion_path") is not None:
+            st.code(
+                f"Confusion matrix:\n{saved_paths['confusion_path']}",
+                language="text",
+            )
 st.divider()
 
 nav_col1, nav_col2 = st.columns(2)

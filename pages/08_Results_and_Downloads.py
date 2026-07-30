@@ -11,6 +11,7 @@ from ui.helpers import (
     require_session_keys,
 )
 
+from ui.spectral_overview import render_dataset_spectral_overview
 
 st.set_page_config(
     page_title="Results and Downloads",
@@ -25,6 +26,11 @@ st.markdown(
     Review generated outputs, inspect processed samples, and download important result files.
     """
 )
+
+
+st.divider()
+
+render_dataset_spectral_overview()
 
 st.divider()
 

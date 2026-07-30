@@ -15,15 +15,23 @@ from ui.helpers import (
     dataframe_to_csv_bytes,
     require_session_keys,
 )
-
+from ui.theme import apply_theme, page_header
 
 st.set_page_config(
     page_title="Feature Selection",
-    page_icon="🎯",
+    page_icon="",
     layout="wide",
 )
 
-st.title("🎯 5. Feature Selection")
+apply_theme()
+
+page_header(
+    title="Feature Selection",
+    subtitle=(
+        "Rank spectral and engineered features to identify the most informative "
+        "variables before modeling."
+    ),
+)
 
 st.markdown(
     """
@@ -50,28 +58,6 @@ target_columns = st.session_state["modeling_target_columns"]
 modeling_output_path = Path(st.session_state["modeling_output_path"])
 output_dir = modeling_output_path.parent
 
-
-# ---------------------------------------------------------------------
-# OPTIONAL SKIP
-# ---------------------------------------------------------------------
-
-st.header("Optional Step")
-
-skip_col1, skip_col2 = st.columns([2, 1])
-
-with skip_col1:
-    st.info(
-        "You can skip feature selection and use the full modeling dataset directly in Modeling Studio."
-    )
-
-with skip_col2:
-    st.page_link(
-        "pages/07_Modeling_Studio.py",
-        label="Skip: Go to Modeling",
-        icon="➡️",
-    )
-
-st.divider()
 
 
 # ---------------------------------------------------------------------
@@ -186,12 +172,20 @@ summary_col1.metric("Rows", modeling_df.shape[0])
 summary_col2.metric("Columns", modeling_df.shape[1])
 summary_col3.metric("Target columns", len(target_columns))
 
-st.write(f"Modeling dataset: `{modeling_output_path}`")
-st.write(f"Feature source: `{st.session_state.get('modeling_feature_source', 'unknown')}`")
+feature_source = st.session_state.get("modeling_feature_source", "unknown")
 
-with st.expander("Show modeling dataset preview"):
-    st.dataframe(modeling_df.head(), use_container_width=True)
+st.markdown(f"Feature source: `{feature_source}`")
 
+with st.expander("Show modeling dataset details", expanded=False):
+    st.code(
+        f"Modeling dataset:\n{modeling_output_path}",
+        language="text",
+    )
+
+    st.dataframe(
+        modeling_df.head(),
+        use_container_width=True,
+    )
 st.divider()
 
 
@@ -317,115 +311,105 @@ if "feature_ranking_df" in st.session_state:
 
     result_col1, result_col2, result_col3 = st.columns(3)
 
-    result_col1.metric("Ranked features shown", ranking_df.shape[0])
+    result_col1.metric("Ranked features", ranking_df.shape[0])
     result_col2.metric("Target", ranking_report.get("target_column", "unknown"))
-    result_col3.metric("Resolved task", ranking_report.get("task_type", "unknown"))
+    result_col3.metric("Task", ranking_report.get("task_type", "unknown"))
 
-    st.write(f"Saved feature ranking: `{ranking_output_path}`")
+    st.success("Feature ranking completed successfully.")
 
-    with st.expander("Show feature selection report"):
-        st.json(ranking_report)
-
-    st.subheader("Top Ranked Features")
-
-    st.dataframe(ranking_df, use_container_width=True)
-
-    st.download_button(
-        label="Download feature ranking CSV",
-        data=dataframe_to_csv_bytes(ranking_df),
-        file_name=Path(ranking_output_path).name,
-        mime="text/csv",
+    ranking_overview_tab, ranking_table_tab, ranking_plot_tab, ranking_download_tab, ranking_location_tab = st.tabs(
+        [
+            "Overview",
+            "Show ranked features",
+            "Feature score plot",
+            "Download ranking",
+            "File location",
+        ]
     )
 
-    numeric_score_columns = [
-        col for col in ranking_df.columns
-        if col != "feature" and pd.api.types.is_numeric_dtype(ranking_df[col])
-    ]
+    with ranking_overview_tab:
+        st.markdown(
+            """
+            Feature ranking is ready. You can inspect the ranked table, visualize feature scores,
+            download the ranking file, or continue to Modeling Studio.
+            """
+        )
 
-    if len(numeric_score_columns) > 0:
-        if "combined_rank_score" in numeric_score_columns:
-            default_score_index = numeric_score_columns.index("combined_rank_score")
+        with st.expander("Show feature selection report", expanded=False):
+            st.json(ranking_report)
+
+        st.page_link(
+            "pages/07_Modeling_Studio.py",
+            label="Next: Modeling Studio",
+        )
+
+    with ranking_table_tab:
+        st.dataframe(
+            ranking_df.head(int(top_k)),
+            use_container_width=True,
+        )
+
+        with st.expander("Show full ranked feature table", expanded=False):
+            st.dataframe(
+                ranking_df,
+                use_container_width=True,
+            )
+
+    with ranking_plot_tab:
+        numeric_score_columns = [
+            col for col in ranking_df.columns
+            if col != "feature" and pd.api.types.is_numeric_dtype(ranking_df[col])
+        ]
+
+        if len(numeric_score_columns) == 0:
+            st.info("No numeric score columns are available for plotting.")
         else:
-            default_score_index = 0
+            if "combined_rank_score" in numeric_score_columns:
+                default_score_index = numeric_score_columns.index("combined_rank_score")
+            else:
+                default_score_index = 0
 
-        score_column = st.selectbox(
-            "Score column to visualize",
-            options=numeric_score_columns,
-            index=default_score_index,
+            score_column = st.selectbox(
+                "Score column to visualize",
+                options=numeric_score_columns,
+                index=default_score_index,
+                key="feature_selection_score_column_clean",
+            )
+
+            top_plot_df = ranking_df.head(min(30, ranking_df.shape[0])).copy()
+
+            fig_rank = px.bar(
+                top_plot_df,
+                x=score_column,
+                y="feature",
+                orientation="h",
+                title=f"Top features by {score_column}",
+            )
+
+            fig_rank.update_layout(
+                yaxis=dict(autorange="reversed"),
+                height=700,
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+            )
+
+            st.plotly_chart(fig_rank, use_container_width=True)
+
+    with ranking_download_tab:
+        st.download_button(
+            label="Download feature ranking CSV",
+            data=dataframe_to_csv_bytes(ranking_df),
+            file_name=Path(ranking_output_path).name,
+            mime="text/csv",
+            key="download_feature_ranking_clean",
         )
 
-        top_plot_df = ranking_df.head(min(30, ranking_df.shape[0])).copy()
-
-        fig_rank = px.bar(
-            top_plot_df,
-            x=score_column,
-            y="feature",
-            orientation="h",
-            title=f"Top features by {score_column}",
+    with ranking_location_tab:
+        st.code(
+            f"Saved feature ranking:\n{ranking_output_path}",
+            language="text",
         )
-
-        fig_rank.update_layout(
-            yaxis=dict(autorange="reversed"),
-            height=700,
-        )
-
-        st.plotly_chart(fig_rank, use_container_width=True)
-
-    # -----------------------------------------------------------------
-    # 5. LLM-READY INTERPRETATION CONTEXT
-    # -----------------------------------------------------------------
-
-    st.divider()
-    st.header("4. LLM-Ready Feature Interpretation")
-
-    st.markdown(
-        """
-        This does not call an LLM yet.  
-        It prepares a clean interpretation context that we can later send to an LLM automatically.
-        """
-    )
-
-    crop_or_sample_type = st.text_input(
-        "Crop/sample type for interpretation",
-        value=st.session_state.get("crop_or_sample_type", "potato tubers"),
-    )
-
-    st.session_state["crop_or_sample_type"] = crop_or_sample_type
-
-    top_n_for_llm = st.slider(
-        "Number of top features to include",
-        min_value=5,
-        max_value=min(50, ranking_df.shape[0]),
-        value=min(20, ranking_df.shape[0]),
-        step=5,
-    )
-
-    llm_context = build_llm_feature_context(
-        ranking_df=ranking_df,
-        target_column=ranking_report.get("target_column", target_column),
-        crop_or_sample_type=crop_or_sample_type,
-        selected_feature_source=st.session_state.get("modeling_feature_source", "unknown"),
-        top_n=int(top_n_for_llm),
-    )
-
-    st.session_state["llm_feature_context"] = llm_context
-
-    st.text_area(
-        "LLM interpretation context",
-        value=llm_context,
-        height=350,
-    )
-
-    st.download_button(
-        label="Download LLM feature interpretation context",
-        data=llm_context.encode("utf-8"),
-        file_name="llm_feature_interpretation_context.txt",
-        mime="text/plain",
-    )
-
-    st.info(
-        "Later, this section can call an LLM directly and generate a wavelength interpretation report."
-    )
 
 st.divider()
 

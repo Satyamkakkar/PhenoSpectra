@@ -39,21 +39,22 @@ from ui.helpers import (
     make_sample_label,
     require_session_keys,
 )
-
+from ui.theme import apply_theme, page_header
 
 st.set_page_config(
     page_title="Heatmap Studio",
-    page_icon="🗺️",
+    page_icon="",
     layout="wide",
 )
 
-st.title("🗺️ 2b. Heatmap Studio")
+apply_theme()
 
-st.markdown(
-    """
-    Create spectral index heatmaps such as NDVI, GNDVI, NDRE, PRI, simple ratios,
-    and SWIR moisture-related maps when the required wavelengths are available.
-    """
+page_header(
+    title="Heatmap Studio",
+    subtitle=(
+        "Generate spectral index maps from prepared hyperspectral cubes using available "
+        "or standardized wavelength information."
+    ),
 )
 
 st.divider()
@@ -236,7 +237,8 @@ selected_hdr = sample_labels[selected_label]
 sample_id = sample_id_from_path(selected_hdr)
 
 st.write(f"Selected sample: `{sample_id}`")
-st.write(f"HDR path: `{selected_hdr}`")
+with st.expander("Show selected cube file details", expanded=False):
+    st.code(str(selected_hdr), language="text")
 
 try:
     sample_cube = load_cube_cached(str(selected_hdr))

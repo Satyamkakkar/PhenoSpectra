@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from ui.theme import apply_theme, page_header
+
 from datetime import datetime
 from pathlib import Path
 
@@ -16,19 +18,18 @@ from ui.helpers import resolve_batch_mode
 
 st.set_page_config(
     page_title="Dataset Setup",
-    page_icon="📁",
+    page_icon="",
     layout="wide",
 )
 
-st.title("📁 1. Dataset Setup")
+apply_theme()
 
-st.markdown(
-    """
-    Select any hyperspectral dataset folder and prepare it for the SpectraFlow workflow.
-
-    If the dataset is already in ENVI `.hdr` format, SpectraFlow will scan it directly.  
-    If the dataset is in `.npy`, `.npz`, or `.mat` format, SpectraFlow will standardize it into ENVI `.hdr` format first.
-    """
+page_header(
+    title="Dataset Setup",
+    subtitle=(
+        "Prepare hyperspectral datasets for the PhenoSpectra workflow. "
+        "Use ENVI files directly, or standardize NumPy and MATLAB arrays into the working format."
+    ),
 )
 
 st.divider()
@@ -532,30 +533,69 @@ if "import_result" in st.session_state:
     metric_col2.metric("Standardized", import_result["converted_count"])
     metric_col3.metric("Failed", import_result["failed_count"])
 
-    st.write(f"Standardized ENVI folder: `{import_result['envi_samples_root']}`")
-    st.write(f"Generated labels CSV: `{import_result['labels_path']}`")
-    st.write(f"Standardization summary: `{import_result['summary_path']}`")
-
-    st.dataframe(import_result["summary_df"].head(50), use_container_width=True)
-
-    dl_col1, dl_col2 = st.columns(2)
-
-    with dl_col1:
-        st.download_button(
-            label="Download standardization summary CSV",
-            data=import_result["summary_df"].to_csv(index=False).encode("utf-8"),
-            file_name="spectraflow_import_summary.csv",
-            mime="text/csv",
-            key="download_standardization_summary_csv",
+    if int(import_result["failed_count"]) == 0:
+        st.success("Dataset standardization completed successfully.")
+    else:
+        st.warning(
+            "Dataset standardization completed, but some files failed. "
+            "Open the summary table to inspect the errors."
         )
 
-    with dl_col2:
-        st.download_button(
-            label="Download generated labels CSV",
-            data=import_result["labels_df"].to_csv(index=False).encode("utf-8"),
-            file_name="spectraflow_import_labels.csv",
-            mime="text/csv",
-            key="download_standardization_labels_csv",
+    std_download_tab, std_table_tab, std_location_tab = st.tabs(
+        [
+            "Download files",
+            "Show summary table",
+            "File locations",
+        ]
+    )
+
+    with std_download_tab:
+        st.markdown("Download the generated standardization files.")
+
+        dl_col1, dl_col2 = st.columns(2)
+
+        with dl_col1:
+            st.download_button(
+                label="Download standardization summary CSV",
+                data=import_result["summary_df"].to_csv(index=False).encode("utf-8"),
+                file_name="spectraflow_import_summary.csv",
+                mime="text/csv",
+                key="download_standardization_summary_csv",
+            )
+
+        with dl_col2:
+            st.download_button(
+                label="Download generated labels CSV",
+                data=import_result["labels_df"].to_csv(index=False).encode("utf-8"),
+                file_name="spectraflow_import_labels.csv",
+                mime="text/csv",
+                key="download_standardization_labels_csv",
+            )
+
+    with std_table_tab:
+        st.markdown("Preview the standardization summary table.")
+
+        st.dataframe(
+            import_result["summary_df"].head(50),
+            use_container_width=True,
+        )
+
+    with std_location_tab:
+        st.markdown("Internal file locations for this standardized dataset.")
+
+        st.code(
+            f"Standardized ENVI folder:\n{import_result['envi_samples_root']}",
+            language="text",
+        )
+
+        st.code(
+            f"Generated labels CSV:\n{import_result['labels_path']}",
+            language="text",
+        )
+
+        st.code(
+            f"Standardization summary CSV:\n{import_result['summary_path']}",
+            language="text",
         )
 
 
@@ -577,8 +617,6 @@ if "sample_hdrs" in st.session_state:
     metric_col2.metric("Samples selected", len(sample_hdrs))
     metric_col3.metric("Mode", st.session_state.get("batch_mode", "unknown"))
 
-    st.write(f"Working dataset root: `{st.session_state['dataset_root']}`")
-
     detected_df = pd.DataFrame(
         {
             "sample_index": list(range(1, len(sample_hdrs) + 1)),
@@ -587,23 +625,56 @@ if "sample_hdrs" in st.session_state:
         }
     )
 
-    st.dataframe(detected_df, use_container_width=True)
+    st.success("Dataset is ready for the next workflow step.")
 
-    st.success("Dataset is ready. Continue to the next step.")
+    preview_continue_tab, preview_table_tab, preview_download_tab, preview_location_tab = st.tabs(
+        [
+            "Continue",
+            "Show sample table",
+            "Download sample table",
+            "File locations",
+        ]
+    )
 
-    nav_col1, nav_col2 = st.columns([1, 2])
+    with preview_continue_tab:
+        st.markdown(
+            """
+            The dataset has been prepared and selected samples are ready for preview,
+            segmentation, heatmaps, and downstream modeling.
+            """
+        )
 
-    with nav_col1:
         st.page_link(
             "pages/02_Preview_and_Segmentation.py",
             label="Next: Preview and Segmentation",
-            icon="➡️",
         )
 
-    with nav_col2:
-        st.caption(
-            "SpectraFlow will use the prepared `.hdr` dataset for all downstream steps."
+    with preview_table_tab:
+        st.markdown("Preview the selected samples.")
+
+        st.dataframe(
+            detected_df,
+            use_container_width=True,
+        )
+
+    with preview_download_tab:
+        st.markdown("Download the prepared sample list.")
+
+        st.download_button(
+            label="Download prepared sample table CSV",
+            data=detected_df.to_csv(index=False).encode("utf-8"),
+            file_name="prepared_dataset_samples.csv",
+            mime="text/csv",
+            key="download_prepared_dataset_samples_csv",
+        )
+
+    with preview_location_tab:
+        st.markdown("Internal working folder used by downstream pages.")
+
+        st.code(
+            f"Working dataset root:\n{st.session_state['dataset_root']}",
+            language="text",
         )
 
 else:
-    st.info("Choose a dataset source folder and click **Prepare dataset for SpectraFlow**.")
+    st.info("Choose a dataset source folder and click **Prepare dataset for PhenoSpectra**.")

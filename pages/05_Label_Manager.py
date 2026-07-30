@@ -20,25 +20,56 @@ from ui.feature_table_exports import (
     build_feature_export_tables,
     save_feature_export_tables,
 )
+from ui.theme import apply_theme, page_header
 
 
 st.set_page_config(
     page_title="Label Manager",
-    page_icon="🏷️",
+    page_icon="",
     layout="wide",
 )
 
-st.title("🏷️ 4. Label Manager")
+apply_theme()
+
+page_header(
+    title="Label Manager",
+    subtitle=(
+        "Connect feature tables with target labels to create a clean modeling dataset "
+        "for feature selection and machine learning."
+    ),
+)
 
 st.markdown(
-    """
-    Select a feature table and merge it with a label/target CSV.
-
-    This creates a clean `modeling_dataset.csv` for feature selection and modeling.
-    """
+    "Select a feature table, load target labels, and merge them using matching sample IDs."
 )
 
 st.divider()
+
+def compact_preview_table(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Hide long file-path columns from default previews.
+    Full tables are still available inside expanders/downloads.
+    """
+    if df is None or df.empty:
+        return df
+
+    hide_cols = []
+
+    for col in df.columns:
+        col_lower = str(col).lower()
+
+        if (
+            "path" in col_lower
+            or "folder" in col_lower
+            or "directory" in col_lower
+            or "source_file" in col_lower
+            or "converted_hdr" in col_lower
+            or col_lower.endswith("_hdr")
+            or col_lower.endswith("_csv")
+        ):
+            hide_cols.append(col)
+
+    return df.drop(columns=hide_cols, errors="ignore")
 
 require_session_keys(
     required_keys=["batch_result"],
@@ -96,19 +127,47 @@ feature_df = feature_table_options[selected_feature_table_label]
 st.session_state["selected_feature_table_label"] = selected_feature_table_label
 st.session_state["selected_feature_df"] = feature_df
 
-st.write(
+st.markdown(
     f"Selected feature table: `{selected_feature_table_label}` "
     f"({feature_df.shape[0]} rows × {feature_df.shape[1]} columns)"
 )
 
-st.dataframe(feature_df.head(), use_container_width=True)
-
-st.download_button(
-    label="Download selected feature table",
-    data=dataframe_to_csv_bytes(feature_df),
-    file_name=selected_feature_table_label.replace("Separate table: ", "").replace(" ", "_") + ".csv",
-    mime="text/csv",
+feature_overview_tab, feature_table_tab, feature_download_tab = st.tabs(
+    [
+        "Overview",
+        "Show feature table",
+        "Download feature table",
+    ]
 )
+
+with feature_overview_tab:
+    metric_col1, metric_col2 = st.columns(2)
+
+    metric_col1.metric("Samples", feature_df.shape[0])
+    metric_col2.metric("Columns", feature_df.shape[1])
+
+    st.success("Feature table selected for label merging.")
+
+with feature_table_tab:
+    st.dataframe(
+        compact_preview_table(feature_df).head(50),
+        use_container_width=True,
+    )
+
+    with st.expander("Show full feature table with all columns", expanded=False):
+        st.dataframe(
+            feature_df.head(50),
+            use_container_width=True,
+        )
+
+with feature_download_tab:
+    st.download_button(
+        label="Download selected feature table",
+        data=dataframe_to_csv_bytes(feature_df),
+        file_name=selected_feature_table_label.replace("Separate table: ", "").replace(" ", "_") + ".csv",
+        mime="text/csv",
+        key="download_selected_feature_table_label_manager",
+    )
 
 st.divider()
 
@@ -173,10 +232,47 @@ if labels_df is None:
     st.info("Load a label CSV to continue.")
     st.stop()
 
-st.subheader("Label CSV Preview")
+st.subheader("Label CSV")
 
-st.write(f"Labels table: {labels_df.shape[0]} rows × {labels_df.shape[1]} columns")
-st.dataframe(labels_df.head(), use_container_width=True)
+label_metric_col1, label_metric_col2 = st.columns(2)
+label_metric_col1.metric("Label rows", labels_df.shape[0])
+label_metric_col2.metric("Label columns", labels_df.shape[1])
+
+st.success("Label table loaded successfully.")
+
+label_overview_tab, label_table_tab, label_download_tab = st.tabs(
+    [
+        "Overview",
+        "Show label table",
+        "Download label table",
+    ]
+)
+
+with label_overview_tab:
+    st.markdown(
+        "The label table is ready. Continue to merge settings and choose the target column."
+    )
+
+with label_table_tab:
+    st.dataframe(
+        compact_preview_table(labels_df).head(50),
+        use_container_width=True,
+    )
+
+    with st.expander("Show full label table with file paths", expanded=False):
+        st.dataframe(
+            labels_df.head(50),
+            use_container_width=True,
+        )
+
+with label_download_tab:
+    st.download_button(
+        label="Download loaded label table",
+        data=labels_df.to_csv(index=False).encode("utf-8"),
+        file_name="loaded_labels.csv",
+        mime="text/csv",
+        key="download_loaded_label_table",
+    )
 
 st.divider()
 
@@ -279,6 +375,10 @@ if merge_button:
 # 4. MERGE RESULTS
 # ---------------------------------------------------------------------
 
+# ---------------------------------------------------------------------
+# 4. MERGE RESULTS
+# ---------------------------------------------------------------------
+
 if "modeling_dataset_df" in st.session_state:
     merged_df = st.session_state["modeling_dataset_df"]
     merge_report = st.session_state["label_merge_report"]
@@ -295,96 +395,154 @@ if "modeling_dataset_df" in st.session_state:
     metric_col3.metric("Matched samples", merge_report["matched_samples"])
     metric_col4.metric("Unmatched features", merge_report["features_without_labels"])
 
-    st.write(f"Feature source: `{st.session_state.get('modeling_feature_source', 'unknown')}`")
-    st.write(f"Saved modeling dataset: `{modeling_output_path}`")
+    if merge_report["features_without_labels"] == 0:
+        st.success("Modeling dataset created successfully.")
+    else:
+        st.warning(
+            "Modeling dataset was created, but some feature rows did not have matching labels. "
+            "Open the merge report to inspect unmatched IDs."
+        )
 
-    with st.expander("Show full merge report"):
-        st.json(merge_report)
-
-    if merge_report["features_without_labels"] > 0:
-        with st.expander("Feature IDs without labels"):
-            st.write(merge_report["feature_ids_without_labels"])
-
-    if merge_report["labels_without_features"] > 0:
-        with st.expander("Label IDs without matching features"):
-            st.write(merge_report["label_ids_without_features"])
-
-    st.subheader("Target Summary")
+    target_summary_df = None
 
     try:
         target_summary_df = summarize_targets(
             merged_df=merged_df,
             target_columns=modeling_target_columns,
         )
-
-        st.dataframe(target_summary_df, use_container_width=True)
-
     except Exception as error:
         st.warning("Could not summarize target columns.")
         st.exception(error)
 
-    st.subheader("Modeling Dataset Preview")
-
-    st.write(f"{merged_df.shape[0]} rows × {merged_df.shape[1]} columns")
-    st.dataframe(merged_df.head(), use_container_width=True)
-
-    st.download_button(
-        label="Download modeling dataset CSV",
-        data=dataframe_to_csv_bytes(merged_df),
-        file_name=Path(modeling_output_path).name,
-        mime="text/csv",
+    (
+        merge_overview_tab,
+        target_summary_tab,
+        modeling_table_tab,
+        target_distribution_tab,
+        download_tab,
+        location_tab,
+    ) = st.tabs(
+        [
+            "Overview",
+            "Target summary",
+            "Show modeling dataset",
+            "Target distribution",
+            "Download dataset",
+            "File location",
+        ]
     )
 
-    st.subheader("Target Distribution")
+    with merge_overview_tab:
+        st.markdown(
+            "The selected feature table and label table were merged into a modeling-ready dataset."
+        )
 
-    selected_target_for_plot = st.selectbox(
-        "Choose target to visualize",
-        options=modeling_target_columns,
-    )
+        overview_col1, overview_col2 = st.columns(2)
 
-    plot_df = merged_df.dropna(subset=[selected_target_for_plot]).copy()
+        with overview_col1:
+            st.markdown(
+                f"Feature source: `{st.session_state.get('modeling_feature_source', 'unknown')}`"
+            )
 
-    if plot_df.empty:
-        st.warning("No non-missing values for this target.")
-    else:
-        if pd.api.types.is_numeric_dtype(plot_df[selected_target_for_plot]):
-            fig_target = px.histogram(
-                plot_df,
-                x=selected_target_for_plot,
-                title=f"Distribution of {selected_target_for_plot}",
+        with overview_col2:
+            st.markdown(
+                f"Selected target column(s): `{', '.join(modeling_target_columns)}`"
+            )
+
+        st.page_link(
+            "pages/06_Feature_Selection.py",
+            label="Next: Feature Selection",
+        )
+
+    with target_summary_tab:
+        if isinstance(target_summary_df, pd.DataFrame):
+            st.dataframe(
+                target_summary_df,
+                use_container_width=True,
             )
         else:
-            counts_df = (
-                plot_df[selected_target_for_plot]
-                .astype(str)
-                .value_counts()
-                .reset_index()
+            st.info("Target summary is not available.")
+
+    with modeling_table_tab:
+        st.markdown(
+            f"Modeling dataset: `{merged_df.shape[0]} rows × {merged_df.shape[1]} columns`"
+        )
+
+        st.dataframe(
+            compact_preview_table(merged_df).head(50),
+            use_container_width=True,
+        )
+
+        with st.expander("Show full modeling dataset with all columns", expanded=False):
+            st.dataframe(
+                merged_df.head(50),
+                use_container_width=True,
             )
-            counts_df.columns = [selected_target_for_plot, "count"]
 
-            fig_target = px.bar(
-                counts_df,
-                x=selected_target_for_plot,
-                y="count",
-                title=f"Class counts for {selected_target_for_plot}",
+    with target_distribution_tab:
+        selected_target_for_plot = st.selectbox(
+            "Choose target to visualize",
+            options=modeling_target_columns,
+            key="label_manager_target_distribution_select",
+        )
+
+        plot_df = merged_df.dropna(subset=[selected_target_for_plot]).copy()
+
+        if plot_df.empty:
+            st.warning("No non-missing values for this target.")
+        else:
+            if pd.api.types.is_numeric_dtype(plot_df[selected_target_for_plot]):
+                fig_target = px.histogram(
+                    plot_df,
+                    x=selected_target_for_plot,
+                    title=f"Distribution of {selected_target_for_plot}",
+                )
+            else:
+                counts_df = (
+                    plot_df[selected_target_for_plot]
+                    .astype(str)
+                    .value_counts()
+                    .reset_index()
+                )
+                counts_df.columns = [selected_target_for_plot, "count"]
+
+                fig_target = px.bar(
+                    counts_df,
+                    x=selected_target_for_plot,
+                    y="count",
+                    title=f"Class counts for {selected_target_for_plot}",
+                )
+
+            fig_target.update_layout(
+                template="plotly_dark",
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
             )
 
-        st.plotly_chart(fig_target, use_container_width=True)
+            st.plotly_chart(fig_target, use_container_width=True)
 
-st.divider()
+    with download_tab:
+        st.download_button(
+            label="Download modeling dataset CSV",
+            data=dataframe_to_csv_bytes(merged_df),
+            file_name=Path(modeling_output_path).name,
+            mime="text/csv",
+            key="download_modeling_dataset_clean",
+        )
 
-nav_col1, nav_col2 = st.columns(2)
+    with location_tab:
+        st.code(
+            f"Saved modeling dataset:\n{modeling_output_path}",
+            language="text",
+        )
 
-with nav_col1:
-    st.page_link(
-        "pages/04_Batch_Processing.py",
-        label="Back: Batch Processing",
-        icon="⬅️",
-    )
+        with st.expander("Show full merge report", expanded=False):
+            st.json(merge_report)
 
-with nav_col2:
-    st.page_link(
-        "pages/06_Feature_Selection.py",
-        label="Next: Feature Selection",
-        icon="➡️",
-    )
+        if merge_report["features_without_labels"] > 0:
+            with st.expander("Feature IDs without labels", expanded=False):
+                st.write(merge_report["feature_ids_without_labels"])
+
+        if merge_report["labels_without_features"] > 0:
+            with st.expander("Label IDs without matching features", expanded=False):
+                st.write(merge_report["label_ids_without_features"])

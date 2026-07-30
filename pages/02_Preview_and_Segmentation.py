@@ -13,6 +13,9 @@ from spectraflow.io import (
     choose_default_rgb_bands,
     read_band,
 )
+
+from ui.theme import apply_theme, page_header
+
 from spectraflow.visualization import normalize_for_display, make_pseudo_rgb
 from spectraflow.calibration import (
     calibration_summary,
@@ -69,19 +72,18 @@ def normalize_trace_for_display(values):
 
 st.set_page_config(
     page_title="Preview and Segmentation",
-    page_icon="🧪",
+    page_icon="",
     layout="wide",
 )
 
-st.title("🧪 2. Preview and Segmentation")
+apply_theme()
 
-st.markdown(
-    """
-    Select one cube from the loaded dataset and tune calibration, band selection,
-    segmentation, spectrum extraction, and preprocessing preview.
-
-    These settings will be used later for batch processing.
-    """
+page_header(
+    title="Preview and Segmentation",
+    subtitle=(
+        "Inspect a representative hyperspectral cube, tune band selection, "
+        "generate masks, and preview spectra before running batch processing."
+    ),
 )
 
 st.divider()
@@ -114,7 +116,8 @@ selected_label = st.selectbox(
 selected_hdr = sample_labels[selected_label]
 st.session_state["selected_preview_hdr"] = str(selected_hdr)
 
-st.write(f"Preview HDR: `{selected_hdr}`")
+with st.expander("Show selected cube file details", expanded=False):
+    st.code(str(selected_hdr), language="text")
 
 try:
     sample_cube = load_cube_cached(str(selected_hdr))
@@ -658,12 +661,6 @@ if extract_preview_spectrum:
 
             with st.expander("Show preview preprocessed spectrum table"):
                 st.dataframe(processed_df, use_container_width=True)
-
-            if "MSC" in selected_method_labels:
-                st.info(
-                    "MSC is included for preview, but it becomes more meaningful in batch mode "
-                    "when the reference spectrum is calculated from multiple samples."
-                )
 
     except Exception as error:
         st.error("Could not extract or preprocess preview spectrum.")

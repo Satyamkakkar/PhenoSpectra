@@ -21,14 +21,24 @@ from ui.helpers import (
     require_session_keys,
 )
 
+from ui.theme import apply_theme, page_header
+
 
 st.set_page_config(
     page_title="Batch Processing",
-    page_icon="⚙️",
+    page_icon="",
     layout="wide",
 )
 
-st.title("⚙️ 3. Batch Processing + Feature Engineering")
+apply_theme()
+
+page_header(
+    title="Batch Processing",
+    subtitle=(
+        "Process all prepared samples using the selected mask, preprocessing, "
+        "and feature extraction settings."
+    ),
+)
 
 st.markdown(
     """
@@ -117,19 +127,18 @@ st.divider()
 # 2. PREPROCESSING FOR MASTER SPECTRUM TABLE
 # ---------------------------------------------------------------------
 
-st.header("2. Preprocessing for Master Spectrum Table")
+st.header("2. Spectral Preprocessing")
 
 st.markdown(
-    """
-    This controls `master_features_<method>.csv`, which is based on the masked mean spectrum.
-    """
+    "Choose how spectra should be cleaned before extracting features from each sample. "
+    "These settings will be applied consistently across the full dataset."
 )
 
-batch_pre_col1, batch_pre_col2, batch_pre_col3 = st.columns(3)
+batch_pre_col1, batch_pre_col2 = st.columns([1.1, 2])
 
 with batch_pre_col1:
     batch_preprocess = st.selectbox(
-        "Preprocessing method",
+        "Spectral preprocessing method",
         options=[
             "raw",
             "savgol",
@@ -141,25 +150,60 @@ with batch_pre_col1:
             "area",
         ],
         index=0,
+        help=(
+            "This selected method will be applied to each sample spectrum before "
+            "creating the feature tables for modeling."
+        ),
     )
 
 with batch_pre_col2:
-    batch_window_length = st.slider(
-        "SavGol window length",
-        min_value=5,
-        max_value=51,
-        value=savgol_window,
-        step=2,
-    )
+    if batch_preprocess == "savgol":
+        sg_col1, sg_col2 = st.columns(2)
 
-with batch_pre_col3:
-    batch_polyorder = st.slider(
-        "SavGol polyorder",
-        min_value=1,
-        max_value=5,
-        value=savgol_polyorder,
-        step=1,
-    )
+        with sg_col1:
+            batch_window_length = st.slider(
+                "SavGol window length",
+                min_value=5,
+                max_value=51,
+                value=int(savgol_window),
+                step=2,
+                help="Smoothing window size. This must be an odd number.",
+            )
+
+        max_polyorder = min(5, int(batch_window_length) - 1)
+        default_polyorder = min(int(savgol_polyorder), max_polyorder)
+
+        with sg_col2:
+            batch_polyorder = st.slider(
+                "SavGol polyorder",
+                min_value=1,
+                max_value=max_polyorder,
+                value=default_polyorder,
+                step=1,
+                help="Polynomial order used inside the Savitzky-Golay smoothing window.",
+            )
+
+    else:
+        # These values are still defined because downstream functions may expect them,
+        # but they are only used when SavGol is selected.
+        batch_window_length = int(savgol_window)
+        batch_polyorder = int(savgol_polyorder)
+
+        method_descriptions = {
+            "raw": "No spectral correction will be applied before feature extraction.",
+            "snv": "SNV correction will be applied before feature extraction.",
+            "msc": "MSC correction will be applied before feature extraction.",
+            "first_derivative": "First derivative spectra will be used for feature extraction.",
+            "second_derivative": "Second derivative spectra will be used for feature extraction.",
+            "minmax": "Each spectrum will be scaled using min-max normalization before feature extraction.",
+            "area": "Each spectrum will be area-normalized before feature extraction.",
+        }
+
+        st.caption(method_descriptions.get(batch_preprocess, "Selected preprocessing method will be applied."))
+
+st.caption(
+    f"Feature tables generated in this batch run will use `{batch_preprocess}`-processed spectra."
+)
 
 st.divider()
 
@@ -167,14 +211,15 @@ st.divider()
 # 3. FEATURE ENGINEERING
 # ---------------------------------------------------------------------
 
-st.header("3. Feature Engineering Studio")
+st.header("3. Feature Engineering")
 
 st.markdown(
-    """
-    Select engineered features to create in `engineered_features.csv`.
+    "Select the spectral summaries and index-based features you want to generate for modeling."
+)
 
-    This includes all currently supported backend feature options.
-    """
+st.markdown(
+    "For a first run, start with mean and standard deviation. Add vegetation or spectral indices "
+    "when they are relevant to the sensor range and biological question."
 )
 
 stat_label_map = {
@@ -333,7 +378,7 @@ with st.expander("Review feature settings"):
 # 5. RUN
 # ---------------------------------------------------------------------
 
-run_batch = st.button("Run batch processing", type="primary")
+run_batch = st.button("Process Dataset", type="primary")
 
 if run_batch:
     try:
@@ -378,114 +423,255 @@ if "batch_result" in st.session_state:
     batch_result = st.session_state["batch_result"]
 
     st.divider()
-    st.header("5. Batch Results Preview")
-
-    st.write(f"Output folder: `{batch_result['output_dir']}`")
-    st.write(f"Batch summary: `{batch_result['summary_csv']}`")
-    st.write(f"Master feature table: `{batch_result['master_csv']}`")
-
-    if "engineered_csv" in batch_result:
-        st.write(f"Engineered feature table: `{batch_result['engineered_csv']}`")
-
-    if batch_result["failed_csv"] is not None:
-        st.warning(f"Some samples failed. See: `{batch_result['failed_csv']}`")
+    st.header("5. Batch Results")
 
     summary_df = batch_result["summary_df"]
     master_df = batch_result["master_df"]
+    engineered_df = batch_result.get("engineered_df")
 
-    st.subheader("Batch Summary")
-    st.dataframe(summary_df, use_container_width=True)
+    # Build and save separate feature tables, but do not display paths/tables by default.
+    if engineered_df is not None:
+        feature_export_tables = build_feature_export_tables(engineered_df)
 
-    st.subheader("Master Feature Table Preview")
-    st.dataframe(master_df.head(), use_container_width=True)
+        feature_export_paths = save_feature_export_tables(
+            export_tables=feature_export_tables,
+            output_dir=batch_result["output_dir"],
+        )
 
-    if "engineered_df" in batch_result:
-        st.subheader("Engineered Feature Table Preview")
-        st.dataframe(batch_result["engineered_df"].head(), use_container_width=True)
+        st.session_state["feature_export_tables"] = feature_export_tables
+        st.session_state["feature_export_paths"] = {
+            filename: str(path)
+            for filename, path in feature_export_paths.items()
+        }
+    else:
+        feature_export_tables = {}
+        feature_export_paths = {}
 
-        st.subheader("Separate Feature CSV Tables")
+    processed_samples = int(batch_result.get("successful_count", 0))
+    failed_samples = int(batch_result.get("failed_count", 0))
 
-    engineered_df = batch_result["engineered_df"]
+    metric_col1, metric_col2, metric_col3 = st.columns(3)
 
-    feature_export_tables = build_feature_export_tables(engineered_df)
-
-    feature_export_paths = save_feature_export_tables(
-        export_tables=feature_export_tables,
-        output_dir=batch_result["output_dir"],
+    metric_col1.metric("Processed samples", processed_samples)
+    metric_col2.metric(
+        "Master feature table",
+        "Ready" if isinstance(master_df, pd.DataFrame) else "Not found",
+    )
+    metric_col3.metric(
+        "Engineered features",
+        "Ready" if isinstance(engineered_df, pd.DataFrame) else "Not found",
     )
 
-    st.session_state["feature_export_tables"] = feature_export_tables
-    st.session_state["feature_export_paths"] = {
-        filename: str(path)
-        for filename, path in feature_export_paths.items()
-    }
+    if failed_samples == 0:
+        st.success("Batch processing completed successfully.")
+    else:
+        st.warning(
+            f"Batch processing completed, but {failed_samples} sample(s) failed. "
+            "Open File locations or Batch summary for details."
+        )
 
-    st.write(
-        f"Saved separate feature tables to: "
-        f"`{Path(batch_result['output_dir']) / 'feature_tables'}`"
+    overview_tab, download_tab, table_tab, separate_table_tab, location_tab = st.tabs(
+        [
+            "Overview",
+            "Download files",
+            "Show tables",
+            "Separate feature tables",
+            "File locations",
+        ]
     )
 
-    feature_file_names = list(feature_export_tables.keys())
+    with overview_tab:
+        st.markdown(
+            """
+            Batch processing has generated the feature tables needed for label merging,
+            feature selection, modeling, and final result export.
+            """
+        )
 
-    selected_feature_file = st.selectbox(
-        "Preview separate feature table",
-        options=feature_file_names,
-    )
+        st.page_link(
+            "pages/05_Label_Manager.py",
+            label="Next: Label Manager",
+        )
 
-    selected_feature_df = feature_export_tables[selected_feature_file]
+    with download_tab:
+        st.markdown("Download the main batch output tables.")
 
-    st.dataframe(
-        selected_feature_df.head(),
-        use_container_width=True,
-    )
+        dl_col1, dl_col2, dl_col3 = st.columns(3)
 
-    st.caption(
-        f"{selected_feature_file}: "
-        f"{selected_feature_df.shape[0]} rows × {selected_feature_df.shape[1]} columns"
-    )
-
-    st.download_button(
-        label=f"Download {selected_feature_file}",
-        data=dataframe_to_csv_bytes(selected_feature_df),
-        file_name=selected_feature_file,
-        mime="text/csv",
-    )
-
-    with st.expander("Download all separate feature CSVs"):
-        for filename, table in feature_export_tables.items():
+        with dl_col1:
             st.download_button(
-                label=f"Download {filename}",
-                data=dataframe_to_csv_bytes(table),
-                file_name=filename,
+                label="Download batch summary",
+                data=dataframe_to_csv_bytes(summary_df),
+                file_name="batch_summary.csv",
                 mime="text/csv",
-                key=f"download_{filename}",
+                key="download_batch_summary_clean",
             )
 
-    dl_col1, dl_col2, dl_col3 = st.columns(3)
-
-    with dl_col1:
-        st.download_button(
-            label="Download batch summary CSV",
-            data=dataframe_to_csv_bytes(summary_df),
-            file_name="batch_summary.csv",
-            mime="text/csv",
-        )
-
-    with dl_col2:
-        st.download_button(
-            label="Download master features CSV",
-            data=dataframe_to_csv_bytes(master_df),
-            file_name=f"master_features_{batch_preprocess}.csv",
-            mime="text/csv",
-        )
-
-    with dl_col3:
-        if "engineered_df" in batch_result:
+        with dl_col2:
             st.download_button(
-                label="Download engineered features CSV",
-                data=dataframe_to_csv_bytes(batch_result["engineered_df"]),
-                file_name="engineered_features.csv",
+                label="Download master feature table",
+                data=dataframe_to_csv_bytes(master_df),
+                file_name=f"master_features_{batch_preprocess}.csv",
                 mime="text/csv",
+                key="download_master_features_clean",
+            )
+
+        with dl_col3:
+            if isinstance(engineered_df, pd.DataFrame):
+                st.download_button(
+                    label="Download engineered features",
+                    data=dataframe_to_csv_bytes(engineered_df),
+                    file_name="engineered_features.csv",
+                    mime="text/csv",
+                    key="download_engineered_features_clean",
+                )
+
+    with table_tab:
+        st.markdown("Preview generated tables only when needed.")
+
+        table_choice = st.selectbox(
+            "Choose table to preview",
+            options=[
+                "Batch summary",
+                "Master feature table",
+                "Engineered feature table",
+            ],
+            key="batch_results_table_choice_clean",
+        )
+
+        if table_choice == "Batch summary":
+            compact_summary_df = summary_df.drop(
+                columns=[
+                    col for col in summary_df.columns
+                    if "path" in col.lower()
+                    or "folder" in col.lower()
+                    or "csv" in col.lower()
+                    or "hdr" in col.lower()
+                ],
+                errors="ignore",
+            )
+
+            st.dataframe(
+                compact_summary_df.head(50),
+                use_container_width=True,
+            )
+
+            with st.expander("Show full batch summary with file paths", expanded=False):
+                st.dataframe(summary_df.head(50), use_container_width=True)
+
+        elif table_choice == "Master feature table":
+            compact_master_df = master_df.drop(
+                columns=[
+                    col for col in master_df.columns
+                    if "path" in col.lower()
+                    or "folder" in col.lower()
+                    or "hdr" in col.lower()
+                ],
+                errors="ignore",
+            )
+
+            st.dataframe(
+                compact_master_df.head(20),
+                use_container_width=True,
+            )
+
+            with st.expander("Show full master feature table", expanded=False):
+                st.dataframe(master_df.head(20), use_container_width=True)
+
+        else:
+            if isinstance(engineered_df, pd.DataFrame):
+                st.dataframe(
+                    engineered_df.head(20),
+                    use_container_width=True,
+                )
+            else:
+                st.info("Engineered feature table is not available.")
+
+    with separate_table_tab:
+        if not isinstance(feature_export_tables, dict) or len(feature_export_tables) == 0:
+            st.info("Separate feature tables are not available for this batch run.")
+        else:
+            st.markdown(
+                "Preview or download individual feature groups such as mean spectra, "
+                "standard deviation spectra, indices, or selected feature tables."
+            )
+
+            feature_file_names = sorted(feature_export_tables.keys())
+
+            selected_feature_file = st.selectbox(
+                "Choose separate feature table",
+                options=feature_file_names,
+                key="selected_separate_feature_table_clean",
+            )
+
+            selected_feature_df = feature_export_tables[selected_feature_file]
+
+            st.dataframe(
+                selected_feature_df.head(20),
+                use_container_width=True,
+            )
+
+            st.caption(
+                f"{selected_feature_file}: "
+                f"{selected_feature_df.shape[0]} rows × {selected_feature_df.shape[1]} columns"
+            )
+
+            st.download_button(
+                label=f"Download {selected_feature_file}",
+                data=dataframe_to_csv_bytes(selected_feature_df),
+                file_name=selected_feature_file,
+                mime="text/csv",
+                key=f"download_selected_feature_table_{selected_feature_file}",
+            )
+
+            with st.expander("Download all separate feature tables", expanded=False):
+                for filename, table in feature_export_tables.items():
+                    st.download_button(
+                        label=f"Download {filename}",
+                        data=dataframe_to_csv_bytes(table),
+                        file_name=filename,
+                        mime="text/csv",
+                        key=f"download_all_feature_table_{filename}",
+                    )
+
+            with st.expander("Show selected feature table file location", expanded=False):
+                selected_path = st.session_state.get("feature_export_paths", {}).get(
+                    selected_feature_file
+                )
+
+                if selected_path:
+                    st.code(selected_path, language="text")
+                else:
+                    st.info("File location is not available.")
+
+    with location_tab:
+        st.markdown("Internal output locations for this batch run.")
+
+        st.code(
+            f"Output folder:\n{batch_result['output_dir']}",
+            language="text",
+        )
+
+        st.code(
+            f"Batch summary CSV:\n{batch_result['summary_csv']}",
+            language="text",
+        )
+
+        st.code(
+            f"Master feature table:\n{batch_result['master_csv']}",
+            language="text",
+        )
+
+        if "engineered_csv" in batch_result:
+            st.code(
+                f"Engineered feature table:\n{batch_result['engineered_csv']}",
+                language="text",
+            )
+
+        if batch_result["failed_csv"] is not None:
+            st.code(
+                f"Failed samples CSV:\n{batch_result['failed_csv']}",
+                language="text",
             )
 
 st.divider()
