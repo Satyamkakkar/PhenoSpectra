@@ -1,3 +1,4 @@
+import os
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,6 +14,11 @@ from ui.helpers import (
 from ui.spectral_overview import render_dataset_spectral_overview
 from ui.theme import apply_theme, page_header
 
+from spectraflow.llm_interpretation import (
+    build_llm_interpretation_context,
+    call_openai_interpretation,
+    save_llm_report,
+)
 
 st.set_page_config(
     page_title="Results and Downloads",
@@ -744,6 +750,204 @@ else:
             f"{selected_generated_location}:\n{selected_location_path}",
             language="text",
         )
+
+st.divider()
+
+# ---------------------------------------------------------------------
+# 6. AI INTERPRETATION REPORT
+# ---------------------------------------------------------------------
+
+st.header("6. AI Interpretation Report")
+
+st.markdown(
+    """
+    Generate an advisor-facing interpretation based on the actual PhenoSpectra results:
+    batch processing summary, selected features, model metrics, predictions, and confusion matrix or regression errors.
+    """
+)
+
+modeling_result_for_llm = st.session_state.get("modeling_result")
+feature_ranking_for_llm = st.session_state.get("feature_ranking_df")
+modeling_feature_source_for_llm = st.session_state.get("modeling_feature_source", "unknown")
+
+if modeling_result_for_llm is None:
+    st.info("Run Modeling Studio first to generate an AI interpretation report.")
+else:
+    report_for_llm = modeling_result_for_llm.get("report", {})
+    target_for_llm = report_for_llm.get("target_column", "target")
+
+    llm_col1, llm_col2 = st.columns(2)
+
+    with llm_col1:
+        crop_or_sample_type = st.text_input(
+            "Crop/sample type",
+            value=st.session_state.get("llm_crop_or_sample_type", "soybean / weed / crop samples"),
+            help="Example: soybean leaves, potato tubers, sunflower seeds, weed species seedlings.",
+        )
+
+    with llm_col2:
+        biological_question = st.text_input(
+            "Biological question / target meaning",
+            value=st.session_state.get(
+                "llm_biological_question",
+                f"Interpret prediction target: {target_for_llm}",
+            ),
+            help="Example: disease severity prediction, weed species classification, insect damage detection.",
+        )
+
+    dataset_notes = st.text_area(
+        "Dataset notes for the AI report",
+        value=st.session_state.get(
+            "llm_dataset_notes",
+            "Use only the available app outputs. Mark biological interpretations as plausible, not proven, unless directly supported.",
+        ),
+        height=110,
+    )
+
+    st.session_state["llm_crop_or_sample_type"] = crop_or_sample_type
+    st.session_state["llm_biological_question"] = biological_question
+    st.session_state["llm_dataset_notes"] = dataset_notes
+
+    llm_settings_col1, llm_settings_col2 = st.columns(2)
+
+    with llm_settings_col1:
+        llm_model_name = st.text_input(
+            "LLM model",
+            value=st.session_state.get("llm_model_name", "gpt-5"),
+            help="Default uses the OpenAI Responses API model name.",
+        )
+
+    with llm_settings_col2:
+        env_key_available = bool(os.getenv("OPENAI_API_KEY"))
+
+        if env_key_available:
+            st.success("OPENAI_API_KEY found in environment.")
+        else:
+            st.warning("OPENAI_API_KEY not found in environment.")
+
+    optional_api_key = st.text_input(
+        "Optional API key for this session",
+        value="",
+        type="password",
+        help="Leave blank if OPENAI_API_KEY is already set in your terminal.",
+    )
+
+    context_text = build_llm_interpretation_context(
+        crop_or_sample_type=crop_or_sample_type,
+        biological_question=biological_question,
+        dataset_notes=dataset_notes,
+        batch_result=batch_result,
+        modeling_result=modeling_result_for_llm,
+        feature_ranking_df=feature_ranking_for_llm,
+        modeling_feature_source=modeling_feature_source_for_llm,
+    )
+
+    st.session_state["llm_interpretation_context"] = context_text
+
+    llm_context_tab, llm_generate_tab, llm_saved_tab = st.tabs(
+        [
+            "Context preview",
+            "Generate report",
+            "Saved report",
+        ]
+    )
+
+    with llm_context_tab:
+        st.markdown(
+            "This is the summarized context that will be sent to the LLM. Raw hyperspectral cubes are not sent."
+        )
+
+        with st.expander("Show full LLM context", expanded=False):
+            st.text_area(
+                "LLM context",
+                value=context_text,
+                height=450,
+                key="llm_context_preview_text_area",
+            )
+
+        st.download_button(
+            label="Download LLM context",
+            data=context_text.encode("utf-8"),
+            file_name=f"llm_context_{target_for_llm}.txt",
+            mime="text/plain",
+            key="download_llm_context",
+        )
+
+    with llm_generate_tab:
+        st.markdown(
+            """
+            Click the button below to generate a real AI interpretation report from your results.
+            The report will be saved as a Markdown file in the output folder.
+            """
+        )
+
+        generate_llm_report = st.button(
+            "Generate AI interpretation report",
+            type="primary",
+            key="generate_ai_interpretation_report",
+        )
+
+        if generate_llm_report:
+            if not env_key_available and optional_api_key.strip() == "":
+                st.error(
+                    "No API key found. Set OPENAI_API_KEY in terminal or paste an API key for this session."
+                )
+            else:
+                try:
+                    with st.spinner("Generating AI interpretation report..."):
+                        llm_report_text = call_openai_interpretation(
+                            context=context_text,
+                            model_name=llm_model_name.strip() or "gpt-5",
+                            api_key=optional_api_key.strip() or None,
+                        )
+
+                        llm_report_path = save_llm_report(
+                            report_text=llm_report_text,
+                            output_dir=output_dir,
+                            target_column=target_for_llm,
+                        )
+
+                        st.session_state["llm_report_text"] = llm_report_text
+                        st.session_state["llm_report_path"] = str(llm_report_path)
+
+                    st.success("AI interpretation report generated successfully.")
+
+                except Exception as error:
+                    st.error("AI interpretation generation failed.")
+                    st.exception(error)
+
+        if "llm_report_text" in st.session_state:
+            st.subheader("AI Interpretation Report")
+
+            st.markdown(st.session_state["llm_report_text"])
+
+            st.download_button(
+                label="Download AI interpretation report",
+                data=st.session_state["llm_report_text"].encode("utf-8"),
+                file_name=Path(st.session_state.get("llm_report_path", "ai_interpretation_report.md")).name,
+                mime="text/markdown",
+                key="download_ai_interpretation_report_from_generate_tab",
+            )
+
+    with llm_saved_tab:
+        if "llm_report_text" not in st.session_state:
+            st.info("No AI interpretation report has been generated yet.")
+        else:
+            st.markdown(st.session_state["llm_report_text"])
+
+            with st.expander("Show saved report path", expanded=False):
+                st.code(
+                    st.session_state.get("llm_report_path", "Report path not available."),
+                    language="text",
+                )
+
+            st.download_button(
+                label="Download saved AI report",
+                data=st.session_state["llm_report_text"].encode("utf-8"),
+                file_name=Path(st.session_state.get("llm_report_path", "ai_interpretation_report.md")).name,
+                mime="text/markdown",
+                key="download_ai_interpretation_report_from_saved_tab",
+            )
 
 st.divider()
 

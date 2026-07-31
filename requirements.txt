@@ -12,4 +12,4 @@ psutil
 pillow
 joblib
 tqdm
-pyyaml
+pyyamlopenai
