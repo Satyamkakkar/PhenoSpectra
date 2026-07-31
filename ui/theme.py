@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from html import escape
 from pathlib import Path
 from textwrap import dedent
 
@@ -15,388 +16,213 @@ WORDMARK_FILE = ASSETS_DIR / "PhenoSpectra_wordmark.png"
 
 
 def _image_to_base64(path: Path) -> str | None:
-    if not path.exists():
-        return None
-
     try:
-        encoded = base64.b64encode(path.read_bytes()).decode("utf-8")
-        return f"data:image/png;base64,{encoded}"
+        if not path.exists():
+            return None
+
+        return base64.b64encode(path.read_bytes()).decode("utf-8")
     except Exception:
         return None
 
 
 def apply_theme() -> None:
-    """
-    Apply the shared PhenoSpectra visual theme.
-
-    Styling only. No data processing, callbacks, or widget behavior is changed.
-    """
     st.markdown(
         dedent(
             """
             <style>
-                @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=Space+Grotesk:wght@500;600;700&display=swap');
+            :root {
+                --ps-bg-1: #10213A;
+                --ps-bg-2: #1B2F4A;
+                --ps-panel: rgba(255, 255, 255, 0.085);
+                --ps-panel-strong: rgba(255, 255, 255, 0.12);
+                --ps-border: rgba(255, 255, 255, 0.15);
+                --ps-border-soft: rgba(255, 255, 255, 0.11);
+                --ps-text: #EAF2FF;
+                --ps-muted: #AFC2D8;
+                --ps-teal: #0EA5A4;
+                --ps-green: #A3E635;
+                --ps-blue: #2563EB;
+                --ps-purple: #6D28D9;
+            }
 
-                :root {
-                    --ps-bg-1: #10213A;
-                    --ps-bg-2: #1B2F4A;
-                    --ps-panel: rgba(255, 255, 255, 0.085);
-                    --ps-panel-strong: rgba(255, 255, 255, 0.12);
-                    --ps-border: rgba(255, 255, 255, 0.15);
-                    --ps-border-soft: rgba(255, 255, 255, 0.11);
-                    --ps-text: #EAF2FF;
-                    --ps-muted: #A7B7D1;
-                    --ps-muted-2: #7F91AE;
-                    --ps-violet: #6D28D9;
-                    --ps-blue: #2563EB;
-                    --ps-teal: #0EA5A4;
-                    --ps-green: #22C55E;
-                    --ps-lime: #A3E635;
-                    --ps-radius-lg: 28px;
-                    --ps-radius-md: 18px;
-                    --ps-shadow: 0 24px 70px rgba(0, 0, 0, 0.28);
-                    --ps-shadow-soft: 0 14px 38px rgba(0, 0, 0, 0.20);
-                    --ps-gradient: linear-gradient(90deg, #6D28D9, #2563EB, #0EA5A4, #22C55E, #A3E635);
-                }
+            .stApp {
+                background:
+                    radial-gradient(circle at 14% 8%, rgba(37, 99, 235, 0.22), transparent 28%),
+                    radial-gradient(circle at 88% 10%, rgba(109, 40, 217, 0.16), transparent 24%),
+                    radial-gradient(circle at 50% 96%, rgba(34, 197, 94, 0.13), transparent 34%),
+                    linear-gradient(135deg, var(--ps-bg-1), var(--ps-bg-2));
+                color: var(--ps-text);
+            }
 
-                html, body, [class*="css"] {
-                    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-                }
+            [data-testid="stSidebar"] {
+                background:
+                    linear-gradient(180deg, rgba(16, 33, 58, 0.98), rgba(27, 47, 74, 0.98));
+                border-right: 1px solid rgba(255, 255, 255, 0.12);
+            }
 
-                .stApp {
-                    background:
-                        radial-gradient(circle at 14% 8%, rgba(37, 99, 235, 0.22), transparent 28%),
-                        radial-gradient(circle at 88% 10%, rgba(109, 40, 217, 0.16), transparent 24%),
-                        radial-gradient(circle at 50% 96%, rgba(34, 197, 94, 0.13), transparent 34%),
-                        linear-gradient(135deg, var(--ps-bg-1), var(--ps-bg-2));
-                    color: var(--ps-text);
-                }
+            [data-testid="stSidebar"] * {
+                color: #DCEBFF;
+            }
 
-                section.main > div {
-                    padding-top: 1.1rem;
-                    padding-bottom: 3rem;
-                }
+            h1, h2, h3 {
+                color: #EAF2FF !important;
+                letter-spacing: -0.02em;
+            }
 
-                /* Sidebar */
-                [data-testid="stSidebar"] {
-                    background:
-                        linear-gradient(180deg, rgba(16, 33, 58, 0.98), rgba(27, 47, 74, 0.98));
-                    border-right: 1px solid rgba(255, 255, 255, 0.12);
-                }
+            p, label, span, div {
+                color: inherit;
+            }
 
-                [data-testid="stSidebar"] * {
-                    color: #DCE8FA;
-                }
+            hr {
+                border-color: rgba(255, 255, 255, 0.14) !important;
+            }
 
-                [data-testid="stSidebar"] [data-testid="stPageLink"] a {
-                    border-radius: 14px;
-                    margin: 0.12rem 0.35rem;
-                    padding: 0.55rem 0.65rem;
-                    color: #DCE8FA !important;
-                    font-weight: 600;
-                }
+            .ps-page-hero {
+                width: 100%;
+                border-radius: 26px;
+                padding: 34px 36px;
+                margin: 0 0 34px 0;
+                background:
+                    linear-gradient(135deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.045)),
+                    radial-gradient(circle at 10% 20%, rgba(14, 165, 164, 0.20), transparent 32%),
+                    radial-gradient(circle at 90% 12%, rgba(109, 40, 217, 0.16), transparent 32%);
+                border: 1px solid rgba(255, 255, 255, 0.14);
+                box-shadow:
+                    0 18px 50px rgba(0, 0, 0, 0.24),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+                position: relative;
+                overflow: hidden;
+            }
 
-                [data-testid="stSidebar"] [data-testid="stPageLink"] a:hover {
-                    background: rgba(255, 255, 255, 0.08);
-                }
+            .ps-page-hero::before {
+                content: "";
+                position: absolute;
+                top: 0;
+                left: 24px;
+                right: 24px;
+                height: 5px;
+                border-radius: 999px;
+                background: linear-gradient(
+                    90deg,
+                    #6D28D9,
+                    #2563EB,
+                    #0EA5A4,
+                    #22C55E,
+                    #A3E635
+                );
+            }
 
-                /* Main text */
-                h1, h2, h3 {
-                    font-family: "Space Grotesk", "Inter", sans-serif !important;
-                    color: var(--ps-text) !important;
-                    letter-spacing: -0.045em;
-                }
+            .ps-brand-row {
+                display: flex;
+                align-items: center;
+                gap: 18px;
+                margin-bottom: 26px;
+            }
 
-                h4, h5, h6, p, label, span, div {
-                    color: inherit;
-                }
+            .ps-brand-icon {
+                width: 76px;
+                height: 76px;
+                border-radius: 20px;
+                filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.32));
+            }
 
-                /* Remove header anchor icons */
-                h1 a, h2 a, h3 a {
-                    display: none !important;
-                }
+            .ps-brand-wordmark {
+                height: 72px;
+                width: auto;
+                max-width: 460px;
+                object-fit: contain;
+            }
 
-                /* Page header */
-                .ps-page-header {
-                    position: relative;
-                    overflow: hidden;
-                    border-radius: var(--ps-radius-lg);
-                    padding: 1.45rem 1.65rem;
-                    margin-bottom: 1.4rem;
-                    background:
-                        linear-gradient(180deg, rgba(255,255,255,0.085), rgba(255,255,255,0.045));
-                    border: 1px solid var(--ps-border);
-                    box-shadow: var(--ps-shadow-soft);
-                }
+            .ps-brand-text {
+                font-size: 1.75rem;
+                font-weight: 800;
+                color: #F4FAFF;
+                letter-spacing: -0.03em;
+            }
 
-                .ps-page-header::before {
-                    content: "";
-                    position: absolute;
-                    top: 0;
-                    left: 0;
-                    right: 0;
-                    height: 5px;
-                    background: var(--ps-gradient);
-                    opacity: 0.95;
-                }
+            .ps-page-title {
+                font-size: clamp(2.2rem, 4vw, 4.2rem);
+                line-height: 1.0;
+                font-weight: 850;
+                color: #F4FAFF;
+                letter-spacing: -0.055em;
+                margin-bottom: 14px;
+            }
 
-                .ps-page-header-inner {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    gap: 1.2rem;
-                    position: relative;
-                    z-index: 2;
-                }
+            .ps-page-subtitle {
+                font-size: 1.08rem;
+                line-height: 1.65;
+                color: #BFD1E6;
+                max-width: 900px;
+            }
 
-                .ps-page-brand {
-                    display: flex;
-                    align-items: center;
-                    gap: 0.9rem;
-                    min-width: 230px;
-                }
+            div[data-testid="stMetric"] {
+                background: rgba(255, 255, 255, 0.075);
+                border: 1px solid rgba(255, 255, 255, 0.12);
+                border-radius: 18px;
+                padding: 18px 20px;
+                box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+            }
 
-                .ps-logo-img {
-                    width: 48px;
-                    height: 48px;
-                    object-fit: contain;
-                    filter: drop-shadow(0 10px 18px rgba(0,0,0,0.32));
-                }
+            div[data-testid="stMetric"] label {
+                color: #AFC2D8 !important;
+            }
 
-                .ps-logo-fallback {
-                    width: 48px;
-                    height: 48px;
-                    border-radius: 16px;
-                    background:
-                        linear-gradient(135deg, #6D28D9, #2563EB 35%, #0EA5A4 58%, #22C55E 80%, #A3E635);
-                    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.28);
-                    position: relative;
-                    flex-shrink: 0;
-                }
+            div[data-testid="stMetricValue"] {
+                color: #F4FAFF !important;
+            }
 
-                .ps-logo-fallback::after {
-                    content: "";
-                    position: absolute;
-                    left: 10px;
-                    right: 10px;
-                    top: 23px;
-                    height: 3px;
-                    border-radius: 999px;
-                    background: rgba(255, 255, 255, 0.92);
-                    transform: rotate(-23deg);
-                    box-shadow: 0 8px 0 rgba(255,255,255,0.55);
-                }
+            .stButton > button,
+            .stDownloadButton > button,
+            [data-testid="stPageLink"] a {
+                border-radius: 12px !important;
+                border: 1px solid rgba(255, 255, 255, 0.18) !important;
+                background: rgba(255, 255, 255, 0.075) !important;
+                color: #EAF2FF !important;
+                transition: all 0.18s ease;
+            }
 
-                .ps-wordmark-img {
-                    height: 34px;
-                    width: auto;
-                    object-fit: contain;
-                    filter: drop-shadow(0 8px 16px rgba(0,0,0,0.26));
-                }
+            .stButton > button:hover,
+            .stDownloadButton > button:hover,
+            [data-testid="stPageLink"] a:hover {
+                border-color: rgba(14, 165, 164, 0.75) !important;
+                box-shadow: 0 0 0 3px rgba(14, 165, 164, 0.14);
+                transform: translateY(-1px);
+            }
 
-                .ps-wordmark-fallback {
-                    font-family: "Space Grotesk", "Inter", sans-serif;
-                    font-weight: 700;
-                    letter-spacing: -0.055em;
-                    font-size: 1.45rem;
-                    color: #F8FBFF;
-                    line-height: 1;
-                }
+            div[data-baseweb="select"] > div,
+            div[data-baseweb="input"] > div,
+            textarea,
+            input {
+                background-color: rgba(255, 255, 255, 0.075) !important;
+                border-color: rgba(255, 255, 255, 0.12) !important;
+                color: #EAF2FF !important;
+                border-radius: 12px !important;
+            }
 
-                .ps-page-title-wrap {
-                    flex: 1;
-                    text-align: right;
-                }
+            div[data-testid="stDataFrame"] {
+                border-radius: 14px;
+                overflow: hidden;
+                border: 1px solid rgba(255, 255, 255, 0.10);
+            }
 
-                .ps-page-title {
-                    font-family: "Space Grotesk", "Inter", sans-serif;
-                    font-size: clamp(1.8rem, 3vw, 2.65rem);
-                    font-weight: 700;
-                    letter-spacing: -0.055em;
-                    line-height: 1.05;
-                    color: #F8FBFF;
-                    margin: 0;
-                }
+            code {
+                color: #67E28E !important;
+                background: rgba(0, 0, 0, 0.30) !important;
+                border-radius: 6px;
+                padding: 2px 6px;
+            }
 
-                .ps-page-subtitle {
-                    max-width: 720px;
-                    margin: 0.55rem 0 0 auto;
-                    color: var(--ps-muted);
-                    font-size: 0.98rem;
-                    line-height: 1.58;
-                    font-weight: 400;
-                }
+            .stAlert {
+                border-radius: 14px !important;
+            }
 
-                /* Generic glass panels/cards */
-                .stAlert,
-                div[data-testid="stExpander"],
-                div[data-testid="stDataFrame"],
-                div[data-testid="stMetric"],
-                div[data-testid="stForm"] {
-                    border-radius: var(--ps-radius-md) !important;
-                }
-
-                div[data-testid="stExpander"] {
-                    background: rgba(255,255,255,0.052);
-                    border: 1px solid var(--ps-border-soft);
-                    box-shadow: 0 12px 34px rgba(0,0,0,0.14);
-                }
-
-                div[data-testid="stMetric"] {
-                    background: rgba(255,255,255,0.060);
-                    border: 1px solid var(--ps-border-soft);
-                    padding: 1rem;
-                    box-shadow: 0 12px 30px rgba(0,0,0,0.16);
-                }
-
-                div[data-testid="stMetric"] label {
-                    color: var(--ps-muted) !important;
-                }
-
-                div[data-testid="stMetricValue"] {
-                    font-family: "Space Grotesk", "Inter", sans-serif;
-                    color: #F8FBFF !important;
-                    letter-spacing: -0.04em;
-                }
-
-                /* Inputs */
-                div[data-baseweb="input"] > div,
-                div[data-baseweb="select"] > div,
-                div[data-baseweb="textarea"] > div,
-                div[data-baseweb="base-input"] {
-                    background: rgba(255,255,255,0.075) !important;
-                    border: 1px solid rgba(255,255,255,0.13) !important;
-                    border-radius: 14px !important;
-                    color: #F8FBFF !important;
-                }
-
-                input, textarea {
-                    color: #F8FBFF !important;
-                }
-
-                input::placeholder, textarea::placeholder {
-                    color: rgba(220,232,250,0.48) !important;
-                }
-
-                label, .stMarkdown, .stText {
-                    color: #DCE8FA;
-                }
-
-                /* Buttons */
-                .stButton > button,
-                .stDownloadButton > button {
-                    border-radius: 999px !important;
-                    border: 1px solid rgba(255,255,255,0.12) !important;
-                    background:
-                        linear-gradient(135deg, rgba(37,99,235,0.95), rgba(14,165,164,0.90)) !important;
-                    color: white !important;
-                    font-weight: 800 !important;
-                    letter-spacing: -0.01em;
-                    box-shadow: 0 14px 34px rgba(37,99,235,0.26);
-                    transition: all 0.18s ease;
-                }
-
-                .stButton > button:hover,
-                .stDownloadButton > button:hover {
-                    transform: translateY(-1px);
-                    box-shadow: 0 18px 44px rgba(37,99,235,0.34);
-                    border-color: rgba(163,230,53,0.35) !important;
-                }
-
-                /* Page links */
-                div[data-testid="stPageLink"] a {
-                    border-radius: 999px;
-                    background: rgba(255,255,255,0.070);
-                    border: 1px solid rgba(255,255,255,0.12);
-                    color: #EAF2FF !important;
-                    font-weight: 750;
-                    box-shadow: 0 12px 30px rgba(0,0,0,0.16);
-                }
-
-                div[data-testid="stPageLink"] a:hover {
-                    background: rgba(255,255,255,0.12);
-                }
-
-                /* Tabs */
-                div[data-baseweb="tab-list"] {
-                    gap: 0.35rem;
-                    background: rgba(255,255,255,0.045);
-                    padding: 0.35rem;
-                    border-radius: 999px;
-                    border: 1px solid rgba(255,255,255,0.09);
-                    box-shadow: 0 10px 28px rgba(0,0,0,0.14);
-                }
-
-                button[data-baseweb="tab"] {
-                    border-radius: 999px !important;
-                    padding: 0.45rem 1rem !important;
-                    color: var(--ps-muted) !important;
-                    font-weight: 750 !important;
-                }
-
-                button[data-baseweb="tab"][aria-selected="true"] {
-                    background: linear-gradient(135deg, rgba(37,99,235,0.95), rgba(14,165,164,0.86)) !important;
-                    color: #FFFFFF !important;
-                }
-
-                button[data-baseweb="tab"] p {
-                    color: inherit !important;
-                }
-
-                /* Radio / checkbox polish */
-                [data-testid="stRadio"] label,
-                [data-testid="stCheckbox"] label {
-                    color: #DCE8FA !important;
-                }
-
-                /* Sliders */
-                div[data-testid="stSlider"] div {
-                    color: #DCE8FA;
-                }
-
-                /* Dividers */
-                hr {
-                    border: none;
-                    height: 1px;
-                    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.16), transparent);
-                    margin: 1.4rem 0;
-                }
-
-                /* Dataframe container */
-                div[data-testid="stDataFrame"] {
-                    background: rgba(255,255,255,0.05);
-                    border: 1px solid rgba(255,255,255,0.08);
-                    overflow: hidden;
-                }
-
-                /* Captions */
-                .stCaption, caption, small {
-                    color: var(--ps-muted-2) !important;
-                }
-
-                /* Code blocks */
-                code, pre {
-                    background: rgba(255,255,255,0.075) !important;
-                    color: #DCE8FA !important;
-                    border-radius: 12px !important;
-                }
-
-                /* Responsive header */
-                @media (max-width: 850px) {
-                    .ps-page-header-inner {
-                        flex-direction: column;
-                        align-items: flex-start;
-                    }
-
-                    .ps-page-title-wrap {
-                        text-align: left;
-                    }
-
-                    .ps-page-subtitle {
-                        margin-left: 0;
-                        margin-right: 0;
-                    }
-                }
+            button[kind="primary"] {
+                background: linear-gradient(90deg, #0EA5A4, #22C55E) !important;
+                color: #062018 !important;
+                font-weight: 800 !important;
+                border: none !important;
+            }
             </style>
             """
         ),
@@ -405,41 +231,46 @@ def apply_theme() -> None:
 
 
 def page_header(title: str, subtitle: str | None = None) -> None:
-    """
-    Render a consistent branded page header.
-    """
-    icon_src = _image_to_base64(ICON_FILE)
-    wordmark_src = _image_to_base64(WORDMARK_FILE)
+    safe_title = escape(str(title))
+    safe_subtitle = escape(str(subtitle)) if subtitle else ""
 
-    if icon_src:
-        logo_html = f'<img class="ps-logo-img" src="{icon_src}" alt="PhenoSpectra logo" />'
+    icon_b64 = _image_to_base64(ICON_FILE)
+    wordmark_b64 = _image_to_base64(WORDMARK_FILE)
+
+    if icon_b64 is not None:
+        icon_html = (
+            f'<img class="ps-brand-icon" '
+            f'src="data:image/png;base64,{icon_b64}" '
+            f'alt="{BRAND_NAME} icon" />'
+        )
     else:
-        logo_html = '<div class="ps-logo-fallback"></div>'
+        icon_html = '<div class="ps-brand-icon"></div>'
 
-    if wordmark_src:
-        wordmark_html = f'<img class="ps-wordmark-img" src="{wordmark_src}" alt="PhenoSpectra wordmark" />'
+    if wordmark_b64 is not None:
+        brand_html = (
+            f'<img class="ps-brand-wordmark" '
+            f'src="data:image/png;base64,{wordmark_b64}" '
+            f'alt="{BRAND_NAME}" />'
+        )
     else:
-        wordmark_html = '<div class="ps-wordmark-fallback">PhenoSpectra</div>'
+        brand_html = f'<div class="ps-brand-text">{BRAND_NAME}</div>'
 
-    subtitle_html = ""
-    if subtitle:
-        subtitle_html = f'<div class="ps-page-subtitle">{subtitle}</div>'
+    subtitle_html = (
+        f'<div class="ps-page-subtitle">{safe_subtitle}</div>'
+        if safe_subtitle
+        else ""
+    )
 
     st.markdown(
         dedent(
             f"""
-            <div class="ps-page-header">
-                <div class="ps-page-header-inner">
-                    <div class="ps-page-brand">
-                        {logo_html}
-                        {wordmark_html}
-                    </div>
-
-                    <div class="ps-page-title-wrap">
-                        <div class="ps-page-title">{title}</div>
-                        {subtitle_html}
-                    </div>
+            <div class="ps-page-hero">
+                <div class="ps-brand-row">
+                    {icon_html}
+                    {brand_html}
                 </div>
+                <div class="ps-page-title">{safe_title}</div>
+                {subtitle_html}
             </div>
             """
         ),
