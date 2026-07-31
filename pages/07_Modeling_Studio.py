@@ -9,6 +9,7 @@ import streamlit as st
 
 from spectraflow.modeling import (
     infer_modeling_task_type,
+    infer_numeric_feature_columns,
     run_modeling_experiment,
     save_modeling_outputs,
 )
@@ -17,6 +18,7 @@ from ui.helpers import (
     require_session_keys,
 )
 from ui.theme import apply_theme, page_header
+
 
 st.set_page_config(
     page_title="Modeling Studio",
@@ -29,14 +31,15 @@ apply_theme()
 page_header(
     title="Modeling Studio",
     subtitle=(
-        "Train classification or regression models using the prepared modeling dataset. "
-        "Use all features or selected top-ranked features from Feature Selection."
+        "Train classification or regression models using leak-free evaluation. "
+        "Feature selection, when enabled, is fitted only on training data."
     ),
 )
 
 st.markdown(
-    "Configure the target, feature set, model family, and evaluation settings before training."
+    "Configure the target, feature strategy, model family, and evaluation settings before training."
 )
+
 st.divider()
 
 require_session_keys(
@@ -52,6 +55,7 @@ modeling_df = st.session_state["modeling_dataset_df"]
 available_targets = st.session_state["modeling_target_columns"]
 modeling_output_path = Path(st.session_state["modeling_output_path"])
 modeling_output_dir = modeling_output_path.parent / "modeling_outputs"
+
 
 # ---------------------------------------------------------------------
 # 1. DATASET SUMMARY
@@ -81,6 +85,7 @@ with st.expander("Show modeling dataset details", expanded=False):
     )
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 2. TARGET AND TASK
@@ -119,7 +124,7 @@ target_summary_df = (
 
 target_summary_df.columns = [model_target, "count"]
 
-with st.expander("Show target values / class counts"):
+with st.expander("Show target values / class counts", expanded=False):
     st.dataframe(target_summary_df, use_container_width=True)
 
 if target_summary_df.shape[0] <= 1:
@@ -129,62 +134,112 @@ if target_summary_df.shape[0] <= 1:
 
 st.divider()
 
+
 # ---------------------------------------------------------------------
-# 3. FEATURE USE OPTION
+# 3. FEATURE STRATEGY
 # ---------------------------------------------------------------------
 
-st.header("3. Feature Set for Modeling")
+st.header("3. Feature Strategy")
 
-feature_mode_options = ["Use all features from modeling dataset"]
+candidate_feature_columns = infer_numeric_feature_columns(
+    df=modeling_df,
+    target_columns_to_exclude=available_targets,
+)
 
-if "feature_ranking_df" in st.session_state:
-    feature_mode_options.append("Use top features from Feature Selection")
+candidate_feature_count = len(candidate_feature_columns)
 
-feature_mode = st.radio(
-    "Choose feature mode",
-    options=feature_mode_options,
+if candidate_feature_count == 0:
+    st.error("No numeric candidate feature columns were found for modeling.")
+    st.stop()
+
+strategy_col1, strategy_col2 = st.columns(2)
+
+with strategy_col1:
+    st.metric("Candidate numeric features", candidate_feature_count)
+
+with strategy_col2:
+    st.metric("Feature-selection safety", "Leak-free")
+
+feature_strategy = st.radio(
+    "Choose how features should be used for final model evaluation",
+    options=[
+        "Training-only supervised feature selection",
+        "No supervised feature selection",
+    ],
+    index=0,
     horizontal=True,
 )
 
-top_feature_columns = None
+training_feature_selection = feature_strategy == "Training-only supervised feature selection"
+feature_selection_method = "auto"
+top_k_features_for_modeling = None
 
-if feature_mode == "Use top features from Feature Selection":
-    ranking_df = st.session_state["feature_ranking_df"]
-    ranking_report = st.session_state.get("feature_ranking_report", {})
-    ranking_target = ranking_report.get("target_column", "unknown")
+if training_feature_selection:
+    if resolved_task_type == "classification":
+        method_options = [
+            "auto",
+            "anova",
+            "mutual_info",
+        ]
+    else:
+        method_options = [
+            "auto",
+            "f_regression",
+            "mutual_info",
+        ]
 
-    if ranking_target != model_target:
-        st.warning(
-            f"The feature ranking was created for `{ranking_target}`, "
-            f"but the current modeling target is `{model_target}`."
+    feature_strategy_col1, feature_strategy_col2 = st.columns(2)
+
+    with feature_strategy_col1:
+        feature_selection_method = st.selectbox(
+            "Training-only feature selection method",
+            options=method_options,
+            index=0,
+            help=(
+                "The selector is fitted only on training data. "
+                "During cross-validation, feature selection is performed inside each fold."
+            ),
         )
 
-    top_k_features = st.number_input(
-        "Number of top ranked features to use",
-        min_value=1,
-        max_value=int(len(ranking_df)),
-        value=min(30, int(len(ranking_df))),
-        step=1,
-    )
-
-    top_feature_columns = (
-        ranking_df["feature"]
-        .head(int(top_k_features))
-        .tolist()
-    )
-
-    st.write(f"Using top {len(top_feature_columns)} ranked features.")
-
-    with st.expander("Show selected top features"):
-        st.dataframe(
-            ranking_df.head(int(top_k_features)),
-            use_container_width=True,
+    with feature_strategy_col2:
+        top_k_features_for_modeling = st.number_input(
+            "Top K features for modeling",
+            min_value=1,
+            max_value=max(1, candidate_feature_count),
+            value=min(30, max(1, candidate_feature_count)),
+            step=1,
         )
+
+    st.success(
+        "Leak-free mode enabled: supervised feature selection will be fitted only on training data. "
+        "The holdout test set will remain untouched until final evaluation."
+    )
+
+    if "feature_ranking_df" in st.session_state:
+        with st.expander(
+            "Show exploratory ranking from Feature Selection page",
+            expanded=False,
+        ):
+            st.markdown(
+                """
+                This ranking is shown only for interpretation.  
+                It is **not** used for final model evaluation on this page.
+                """
+            )
+            st.dataframe(
+                st.session_state["feature_ranking_df"].head(30),
+                use_container_width=True,
+            )
 
 else:
-    st.info("Using all numeric feature columns from the modeling dataset.")
+    st.info(
+        "No supervised feature selection will be performed. "
+        "The model will use all numeric candidate feature columns. "
+        "This is still a valid baseline because target labels are not used to choose features before splitting."
+    )
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 4. MODEL SETTINGS
@@ -265,11 +320,13 @@ else:
     pls_components = 5
 
 st.info(
-    "For very small datasets, the app may skip holdout testing or cross-validation. "
-    "Training-data metrics are useful for software testing, not final scientific claims."
+    "Holdout metrics are calculated only on the holdout test set when holdout testing is possible. "
+    "Cross-validation is performed on the training set only. "
+    "For very small datasets, the app may fall back to training-data metrics for software testing."
 )
 
 st.divider()
+
 
 # ---------------------------------------------------------------------
 # 5. RUN MODELING
@@ -292,8 +349,15 @@ if run_modeling:
                     cv_folds=int(cv_folds),
                     random_state=int(random_state),
                     target_columns_to_exclude=available_targets,
-                    top_feature_columns=top_feature_columns,
+                    top_feature_columns=None,
                     pls_components=int(pls_components),
+                    training_feature_selection=bool(training_feature_selection),
+                    feature_selection_method=feature_selection_method,
+                    top_k_features=(
+                        int(top_k_features_for_modeling)
+                        if top_k_features_for_modeling is not None
+                        else None
+                    ),
                 )
 
                 saved_paths = save_modeling_outputs(
@@ -313,6 +377,7 @@ if run_modeling:
         except Exception as error:
             st.error("Modeling failed.")
             st.exception(error)
+
 
 # ---------------------------------------------------------------------
 # 6. RESULTS
@@ -338,6 +403,24 @@ if "modeling_result" in st.session_state:
     result_col4.metric("Features used", report["n_features_used"])
 
     st.markdown(f"Evaluation mode: `{report['evaluation_mode']}`")
+    st.markdown(
+        f"Feature selection mode: `{report.get('feature_selection_mode', 'none')}`"
+    )
+
+    if report.get("feature_selection_mode") == "training_only":
+        st.markdown(
+            f"Feature selection method: `{report.get('feature_selection_method', 'auto')}`"
+        )
+        st.markdown(
+            f"Top K features: `{report.get('top_k_features', 'unknown')}`"
+        )
+
+    st.markdown(
+        f"Cross-validation data: `{report.get('cross_validation_data', 'training_set_only')}`"
+    )
+    st.markdown(
+        f"Holdout metrics data: `{report.get('holdout_metrics_data', 'unknown')}`"
+    )
 
     if len(report["warnings"]) > 0:
         with st.expander("Show modeling warnings", expanded=False):
@@ -349,6 +432,7 @@ if "modeling_result" in st.session_state:
         comparison_tab,
         predictions_tab,
         diagnostic_tab,
+        features_tab,
         download_tab,
         location_tab,
     ) = st.tabs(
@@ -357,6 +441,7 @@ if "modeling_result" in st.session_state:
             "Model comparison",
             "Predictions",
             "Diagnostics",
+            "Selected features",
             "Download files",
             "File locations",
         ]
@@ -365,8 +450,8 @@ if "modeling_result" in st.session_state:
     with overview_tab:
         st.markdown(
             """
-            Modeling is complete. Review model comparison, predictions, and diagnostic plots
-            using the tabs above.
+            Modeling is complete. Review model comparison, predictions, diagnostic plots,
+            and selected features using the tabs above.
             """
         )
 
@@ -405,12 +490,26 @@ if "modeling_result" in st.session_state:
         if report["task_type"] == "classification":
             score_cols = [
                 col for col in comparison_df.columns
-                if col in ["accuracy", "balanced_accuracy", "f1_weighted", "cv_f1_weighted_mean"]
+                if col in [
+                    "accuracy",
+                    "balanced_accuracy",
+                    "f1_weighted",
+                    "cv_accuracy_mean",
+                    "cv_balanced_accuracy_mean",
+                    "cv_f1_weighted_mean",
+                ]
             ]
         else:
             score_cols = [
                 col for col in comparison_df.columns
-                if col in ["r2", "rmse", "mae", "cv_r2_mean", "cv_rmse_mean", "cv_mae_mean"]
+                if col in [
+                    "r2",
+                    "rmse",
+                    "mae",
+                    "cv_r2_mean",
+                    "cv_rmse_mean",
+                    "cv_mae_mean",
+                ]
             ]
 
         if len(score_cols) > 0:
@@ -521,6 +620,52 @@ if "modeling_result" in st.session_state:
         else:
             st.info("No diagnostic plot is available for this modeling run.")
 
+    with features_tab:
+        selected_features = report.get("feature_columns", [])
+
+        st.markdown(
+            f"Selected features used by the best model: `{len(selected_features)}`"
+        )
+
+        if len(selected_features) == 0:
+            st.info("No selected feature list is available.")
+        else:
+            selected_features_df = pd.DataFrame(
+                {
+                    "selected_feature": selected_features,
+                }
+            )
+
+            st.dataframe(
+                selected_features_df.head(100),
+                use_container_width=True,
+            )
+
+            with st.expander("Show all selected features", expanded=False):
+                st.dataframe(
+                    selected_features_df,
+                    use_container_width=True,
+                )
+
+            st.download_button(
+                label="Download selected features",
+                data=dataframe_to_csv_bytes(selected_features_df),
+                file_name="selected_features_best_model.csv",
+                mime="text/csv",
+                key="download_selected_features_best_model",
+            )
+
+        selected_by_model = report.get("selected_feature_columns_by_model", {})
+
+        if isinstance(selected_by_model, dict) and len(selected_by_model) > 0:
+            with st.expander("Show selected features by model", expanded=False):
+                for model_name, model_features in selected_by_model.items():
+                    st.markdown(f"**{model_name}** — {len(model_features)} features")
+                    st.dataframe(
+                        pd.DataFrame({"selected_feature": model_features}).head(100),
+                        use_container_width=True,
+                    )
+
     with download_tab:
         st.markdown("Download the main modeling output files.")
 
@@ -572,6 +717,7 @@ if "modeling_result" in st.session_state:
                 f"Confusion matrix:\n{saved_paths['confusion_path']}",
                 language="text",
             )
+
 st.divider()
 
 nav_col1, nav_col2 = st.columns(2)

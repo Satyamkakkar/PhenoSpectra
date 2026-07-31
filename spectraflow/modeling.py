@@ -8,6 +8,13 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.cross_decomposition import PLSRegression
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.feature_selection import (
+    SelectKBest,
+    f_classif,
+    f_regression,
+    mutual_info_classif,
+    mutual_info_regression,
+)
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression, Ridge
 from sklearn.metrics import (
@@ -99,7 +106,8 @@ def prepare_modeling_xy(
 
     - Drops rows with missing target.
     - Drops all-NaN feature columns.
-    - Imputes remaining missing feature values using median.
+    - Keeps missing feature values as NaN.
+    - Imputation is handled inside model pipelines to avoid train/test leakage.
     - Encodes classification target if needed.
     """
     if target_column not in df.columns:
@@ -119,6 +127,9 @@ def prepare_modeling_xy(
     if len(feature_columns) == 0:
         raise ValueError("No numeric feature columns found for modeling.")
 
+    if "sample_id" not in data.columns:
+        data["sample_id"] = data.index.astype(str)
+
     model_df = data[["sample_id", target_column] + feature_columns].copy()
     model_df = model_df.replace([np.inf, -np.inf], np.nan)
     model_df = model_df.dropna(subset=[target_column])
@@ -136,9 +147,6 @@ def prepare_modeling_xy(
 
     if len(feature_columns) == 0:
         raise ValueError("All feature columns were NaN.")
-
-    median_values = X.median(numeric_only=True)
-    X = X.fillna(median_values).fillna(0)
 
     y_raw = model_df[target_column]
 
@@ -170,6 +178,9 @@ def build_model_specs(
 ) -> dict:
     """
     Build baseline model dictionary.
+
+    Every model uses a pipeline so preprocessing steps such as imputation
+    are fitted only on the training data and inside each CV fold.
     """
     if task_type == "classification":
         k_neighbors = max(1, min(5, n_train_samples))
@@ -204,10 +215,18 @@ def build_model_specs(
                     ),
                 ]
             ),
-            "Random Forest": RandomForestClassifier(
-                n_estimators=300,
-                random_state=random_state,
-                class_weight="balanced",
+            "Random Forest": Pipeline(
+                [
+                    ("imputer", SimpleImputer(strategy="median")),
+                    (
+                        "model",
+                        RandomForestClassifier(
+                            n_estimators=300,
+                            random_state=random_state,
+                            class_weight="balanced",
+                        ),
+                    ),
+                ]
             ),
             "kNN": Pipeline(
                 [
@@ -226,7 +245,7 @@ def build_model_specs(
     if task_type == "regression":
         safe_pls_components = max(
             1,
-            min(int(pls_components), n_features, max(1, n_train_samples - 1)),
+            min(int(pls_components), int(n_features), max(1, n_train_samples - 1)),
         )
 
         return {
@@ -237,9 +256,17 @@ def build_model_specs(
                     ("model", Ridge(alpha=1.0)),
                 ]
             ),
-            "Random Forest Regressor": RandomForestRegressor(
-                n_estimators=300,
-                random_state=random_state,
+            "Random Forest Regressor": Pipeline(
+                [
+                    ("imputer", SimpleImputer(strategy="median")),
+                    (
+                        "model",
+                        RandomForestRegressor(
+                            n_estimators=300,
+                            random_state=random_state,
+                        ),
+                    ),
+                ]
             ),
             "SVR RBF": Pipeline(
                 [
@@ -344,7 +371,14 @@ def evaluate_classification(y_true, y_pred) -> dict:
     return {
         "accuracy": float(accuracy_score(y_true, y_pred)),
         "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
-        "f1_weighted": float(f1_score(y_true, y_pred, average="weighted")),
+        "f1_weighted": float(
+            f1_score(
+                y_true,
+                y_pred,
+                average="weighted",
+                zero_division=0,
+            )
+        ),
     }
 
 
@@ -360,6 +394,172 @@ def evaluate_regression(y_true, y_pred) -> dict:
     }
 
 
+def _get_feature_selection_score_func(
+    task_type: str,
+    method: str,
+    random_state: int,
+):
+    """
+    Return a supervised feature selection score function.
+    """
+    method = str(method).lower()
+
+    if method == "auto":
+        method = "anova" if task_type == "classification" else "f_regression"
+
+    if task_type == "classification":
+        if method == "anova":
+            return f_classif, "anova"
+
+        if method == "mutual_info":
+
+            def _mi_classification(X, y):
+                return mutual_info_classif(
+                    X,
+                    y,
+                    random_state=random_state,
+                )
+
+            return _mi_classification, "mutual_info"
+
+    if task_type == "regression":
+        if method == "f_regression":
+            return f_regression, "f_regression"
+
+        if method == "mutual_info":
+
+            def _mi_regression(X, y):
+                return mutual_info_regression(
+                    X,
+                    y,
+                    random_state=random_state,
+                )
+
+            return _mi_regression, "mutual_info"
+
+    raise ValueError(
+        f"Unsupported feature selection method `{method}` for task `{task_type}`."
+    )
+
+
+def _limit_pls_components_for_selected_features(estimator, selected_feature_count: int):
+    """
+    If the estimator is PLSRegression, make sure n_components does not exceed
+    the number of features available after SelectKBest.
+    """
+    safe_feature_count = max(1, int(selected_feature_count))
+
+    if isinstance(estimator, Pipeline):
+        steps = list(estimator.steps)
+        last_name, last_estimator = steps[-1]
+
+        if isinstance(last_estimator, PLSRegression):
+            adjusted_pls = clone(last_estimator)
+            adjusted_pls.set_params(
+                n_components=max(
+                    1,
+                    min(
+                        int(adjusted_pls.n_components),
+                        safe_feature_count,
+                    ),
+                )
+            )
+            steps[-1] = (last_name, adjusted_pls)
+            return Pipeline(steps)
+
+        return estimator
+
+    if isinstance(estimator, PLSRegression):
+        adjusted_pls = clone(estimator)
+        adjusted_pls.set_params(
+            n_components=max(
+                1,
+                min(
+                    int(adjusted_pls.n_components),
+                    safe_feature_count,
+                ),
+            )
+        )
+        return adjusted_pls
+
+    return estimator
+
+
+def _insert_training_feature_selector(
+    estimator,
+    task_type: str,
+    method: str,
+    top_k: int,
+    n_features: int,
+    random_state: int,
+):
+    """
+    Insert SelectKBest into the estimator pipeline.
+
+    During holdout evaluation, the selector is fitted only on X_train.
+    During cross-validation, the selector is fitted inside each CV fold.
+    """
+    score_func, resolved_method = _get_feature_selection_score_func(
+        task_type=task_type,
+        method=method,
+        random_state=random_state,
+    )
+
+    safe_k = max(1, min(int(top_k), int(n_features)))
+
+    estimator = _limit_pls_components_for_selected_features(
+        estimator=estimator,
+        selected_feature_count=safe_k,
+    )
+
+    selector = SelectKBest(
+        score_func=score_func,
+        k=safe_k,
+    )
+
+    if isinstance(estimator, Pipeline):
+        steps = list(estimator.steps)
+        insert_at = len(steps) - 1
+
+        new_steps = (
+            steps[:insert_at]
+            + [("feature_selector", selector)]
+            + steps[insert_at:]
+        )
+
+        return Pipeline(new_steps), resolved_method, safe_k
+
+    return Pipeline(
+        [
+            ("imputer", SimpleImputer(strategy="median")),
+            ("feature_selector", selector),
+            ("model", estimator),
+        ]
+    ), resolved_method, safe_k
+
+
+def _get_selected_feature_columns_from_model(
+    fitted_model,
+    feature_columns: list[str],
+) -> list[str]:
+    """
+    Extract selected feature names from a fitted model pipeline.
+    """
+    if not isinstance(fitted_model, Pipeline):
+        return feature_columns
+
+    if "feature_selector" not in fitted_model.named_steps:
+        return feature_columns
+
+    selector = fitted_model.named_steps["feature_selector"]
+
+    try:
+        selected_indices = selector.get_support(indices=True)
+        return [feature_columns[int(i)] for i in selected_indices]
+    except Exception:
+        return feature_columns
+
+
 def run_modeling_experiment(
     df: pd.DataFrame,
     target_column: str,
@@ -372,11 +572,26 @@ def run_modeling_experiment(
     target_columns_to_exclude: list[str] | None = None,
     top_feature_columns: list[str] | None = None,
     pls_components: int = 5,
+    training_feature_selection: bool = False,
+    feature_selection_method: str = "auto",
+    top_k_features: int | None = None,
 ) -> dict:
     """
     Run baseline modeling experiment.
+
+    Scientifically important behavior:
+    - Holdout metrics are calculated on X_test/y_test only.
+    - Cross-validation is performed on X_train/y_train only.
+    - If training_feature_selection=True, supervised feature selection is inside
+      the model pipeline, so it is fitted only on training data and inside each CV fold.
     """
     warnings = []
+
+    if top_feature_columns is not None and len(top_feature_columns) > 0:
+        warnings.append(
+            "Precomputed top_feature_columns were provided before train/test splitting. "
+            "Use this only for exploratory runs. For final evaluation, use training_feature_selection=True."
+        )
 
     if task_type == "auto":
         task_type = infer_modeling_task_type(df[target_column])
@@ -446,7 +661,7 @@ def run_modeling_experiment(
         raise ValueError("No valid models selected.")
 
     cv, cv_warning = _get_cv(
-        y=y,
+        y=y_train,
         task_type=task_type,
         requested_folds=cv_folds,
         random_state=random_state,
@@ -458,15 +673,47 @@ def run_modeling_experiment(
     comparison_rows = []
     prediction_tables = {}
     fitted_models = {}
+    selected_feature_columns_by_model = {}
 
     best_model_name = None
     best_score = -np.inf
 
+    global_resolved_feature_selection_method = "none"
+    global_effective_top_k = None
+
     for model_name, estimator in selected_model_specs.items():
-        model = clone(estimator)
+        if training_feature_selection:
+            if top_k_features is None:
+                effective_top_k = min(30, len(used_feature_columns))
+            else:
+                effective_top_k = int(top_k_features)
+
+            model, resolved_feature_selection_method, effective_top_k = _insert_training_feature_selector(
+                estimator=clone(estimator),
+                task_type=task_type,
+                method=feature_selection_method,
+                top_k=effective_top_k,
+                n_features=len(used_feature_columns),
+                random_state=random_state,
+            )
+
+            model_for_cv = clone(model)
+            global_resolved_feature_selection_method = resolved_feature_selection_method
+            global_effective_top_k = effective_top_k
+
+        else:
+            model = clone(estimator)
+            model_for_cv = clone(estimator)
+            resolved_feature_selection_method = "none"
+            effective_top_k = len(used_feature_columns)
 
         model.fit(X_train, y_train)
         y_pred = _flatten_predictions(model.predict(X_test))
+
+        selected_feature_columns_by_model[model_name] = _get_selected_feature_columns_from_model(
+            fitted_model=model,
+            feature_columns=used_feature_columns,
+        )
 
         if task_type == "classification":
             metrics = evaluate_classification(y_test, y_pred)
@@ -480,7 +727,13 @@ def run_modeling_experiment(
             "task_type": task_type,
             "evaluation_mode": evaluation_mode,
             "n_samples": int(len(X)),
-            "n_features": int(len(used_feature_columns)),
+            "n_train_samples": int(len(X_train)),
+            "n_test_samples": int(len(X_test)),
+            "n_features": int(len(selected_feature_columns_by_model[model_name])),
+            "feature_selection_mode": "training_only"
+            if training_feature_selection
+            else "none",
+            "feature_selection_method": resolved_feature_selection_method,
         }
         row.update(metrics)
 
@@ -500,9 +753,9 @@ def run_modeling_experiment(
                     }
 
                 cv_result = cross_validate(
-                    clone(estimator),
-                    X,
-                    y,
+                    model_for_cv,
+                    X_train,
+                    y_train,
                     cv=cv,
                     scoring=scoring,
                     n_jobs=None,
@@ -510,15 +763,25 @@ def run_modeling_experiment(
                 )
 
                 if task_type == "classification":
-                    row["cv_accuracy_mean"] = float(np.nanmean(cv_result["test_cv_accuracy"]))
-                    row["cv_balanced_accuracy_mean"] = float(np.nanmean(cv_result["test_cv_balanced_accuracy"]))
-                    row["cv_f1_weighted_mean"] = float(np.nanmean(cv_result["test_cv_f1_weighted"]))
+                    row["cv_accuracy_mean"] = float(
+                        np.nanmean(cv_result["test_cv_accuracy"])
+                    )
+                    row["cv_balanced_accuracy_mean"] = float(
+                        np.nanmean(cv_result["test_cv_balanced_accuracy"])
+                    )
+                    row["cv_f1_weighted_mean"] = float(
+                        np.nanmean(cv_result["test_cv_f1_weighted"])
+                    )
                 else:
-                    row["cv_r2_mean"] = float(np.nanmean(cv_result["test_cv_r2"]))
+                    row["cv_r2_mean"] = float(
+                        np.nanmean(cv_result["test_cv_r2"])
+                    )
                     row["cv_rmse_mean"] = float(
                         np.sqrt(-np.nanmean(cv_result["test_cv_neg_mse"]))
                     )
-                    row["cv_mae_mean"] = float(-np.nanmean(cv_result["test_cv_neg_mae"]))
+                    row["cv_mae_mean"] = float(
+                        -np.nanmean(cv_result["test_cv_neg_mae"])
+                    )
 
             except Exception as error:
                 row["cv_error"] = str(error)
@@ -589,14 +852,36 @@ def run_modeling_experiment(
             columns=[f"predicted_{label}" for label in labels],
         )
 
+    best_selected_feature_columns = selected_feature_columns_by_model.get(
+        best_model_name,
+        used_feature_columns,
+    )
+
+    feature_selection_mode = "training_only" if training_feature_selection else "none"
+
     report = {
         "target_column": target_column,
         "task_type": task_type,
         "best_model_name": best_model_name,
         "evaluation_mode": evaluation_mode,
         "n_samples_used": int(len(X)),
-        "n_features_used": int(len(used_feature_columns)),
-        "feature_columns": used_feature_columns,
+        "n_train_samples": int(len(X_train)),
+        "n_test_samples": int(len(X_test)),
+        "n_features_used": int(len(best_selected_feature_columns)),
+        "feature_columns": best_selected_feature_columns,
+        "all_candidate_feature_columns": used_feature_columns,
+        "feature_selection_mode": feature_selection_mode,
+        "feature_selection_method": global_resolved_feature_selection_method
+        if training_feature_selection
+        else "none",
+        "top_k_features": int(global_effective_top_k)
+        if training_feature_selection and global_effective_top_k is not None
+        else None,
+        "selected_feature_columns_by_model": selected_feature_columns_by_model,
+        "cross_validation_data": "training_set_only",
+        "holdout_metrics_data": "holdout_test_set_only"
+        if evaluation_mode == "holdout_test"
+        else "training_resubstitution",
         "warnings": warnings,
     }
 
@@ -621,8 +906,15 @@ def save_modeling_outputs(
     output_dir = Path(output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    comparison_path = output_dir / f"model_comparison_{target_column}.csv"
-    predictions_path = output_dir / f"predictions_{target_column}.csv"
+    safe_target_column = (
+        str(target_column)
+        .replace(" ", "_")
+        .replace("/", "_")
+        .replace("\\", "_")
+    )
+
+    comparison_path = output_dir / f"model_comparison_{safe_target_column}.csv"
+    predictions_path = output_dir / f"predictions_{safe_target_column}.csv"
 
     comparison_df.to_csv(comparison_path, index=False)
     predictions_df.to_csv(predictions_path, index=False)
@@ -630,7 +922,7 @@ def save_modeling_outputs(
     confusion_path = None
 
     if confusion_df is not None:
-        confusion_path = output_dir / f"confusion_matrix_{target_column}.csv"
+        confusion_path = output_dir / f"confusion_matrix_{safe_target_column}.csv"
         confusion_df.to_csv(confusion_path)
 
     return {
