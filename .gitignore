@@ -17,3 +17,30 @@ experiments/saved_runs/*
 *.npz
 
 requirements-lock.txt
+# API keys and secrets
+.env
+.env.*
+.streamlit/secrets.toml
+
+# MATLAB / scientific files
+*.mat
+
+# Archives
+*.zip
+*.tar
+*.tar.gz
+
+# OS generated files
+.DS_Store
+._*
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Model files
+*.joblib
+*.pkl
+*.pickle
+
+# Logs
+*.log

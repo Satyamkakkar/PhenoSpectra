@@ -339,7 +339,7 @@ st.divider()
 
 st.header("3. Prepare Dataset")
 
-prepare_button = st.button("Prepare dataset for SpectraFlow", type="primary")
+prepare_button = st.button("Prepare dataset for PhenoSpectra", type="primary")
 
 if prepare_button:
     if not source_root:
